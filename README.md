@@ -59,6 +59,17 @@ if export templates are installed).
    (or deploy to HTTPS — browsers require a secure context for gamepad, pointer
    lock, and PWA features).
 
+## Live build
+
+- **Play:** https://rushamv.github.io/fpv-web/
+- **Repo:** https://github.com/RushAMV/fpv-web (`main` = source, `gh-pages` = build)
+- After re-exporting, publish with:
+  ```powershell
+  git add -A; git commit -m "update build"; git push
+  git branch -D gh-pages; git subtree split --prefix build/web -b gh-pages
+  git push -f origin gh-pages
+  ```
+
 ### Hosting checklist
 
 - Serve over **HTTPS** (localhost is exempt).
