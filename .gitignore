@@ -1,0 +1,4 @@
+# Godot cache (regenerated locally, never committed)
+.godot/
+
+# Local exports go to build/web and ARE committed (GitHub Pages serves them)

@@ -1,0 +1,95 @@
+# FPV // WEB — Godot 4 Browser Drone Simulator
+
+A self-contained FPV quadcopter prototype built specifically for **Godot 4 WebGL2**
+on **desktop and mobile browsers**. All geometry and audio are generated locally,
+so the exported web build is small and loads fast.
+
+## Why this setup
+
+- **Compatibility renderer (`gl_compatibility`) / WebGL2** — the only 3D rendering
+  method Godot 4 supports on the web (no Forward+, Mobile renderer, or WebGPU).
+- **Single-threaded Web export** (`variant/thread_support=false`) — no
+  `SharedArrayBuffer`, no COOP/COEP headers required, works on iOS/Safari and
+  itch.io-style hosts.
+- **GDScript only** — Godot 4 C# cannot export to Web.
+- **Web Audio "Sample" mode** (`audio/general/default_playback_type.web=0`) —
+  low-latency motor sound without audio effects (no reverb/doppler/effects buses).
+- **120 Hz physics ticks, no interpolation** — crisp, low-latency rate control.
+
+## Controls
+
+| Action | Desktop | Gamepad (Mode 2) | Mobile |
+|---|---|---|---|
+| Throttle | `Shift` / `Ctrl` | Left stick Y or RT/LT | Left stick Y |
+| Yaw | `Q` / `E` or mouse X | Left stick X | Left stick X |
+| Pitch | `W` / `S` or mouse Y | Right stick Y | Right stick Y |
+| Roll | `A` / `D` | Right stick X | Right stick X |
+| ACRO / ANGLE | `F` | — | — |
+| Reset drone | `R` | — | "Reset Drone" button |
+| Toggle analog FX | `H` | — | Quality: HIGH / MOBILE |
+
+Click **CLICK TO FLY** to arm, unlock the pointer (desktop), and enable audio.
+`ESC` pauses. Hover throttle is around **41%**.
+
+If a browser or embed blocks Pointer Lock (common in iframes), mouse look falls
+back to **drag-to-look** (hold left mouse button) instead of failing.
+
+## Run in the Godot editor
+
+Open `project.godot` in Godot 4.8 and press F5 (the "Run Web" button works too
+if export templates are installed).
+
+## Export to the browser
+
+1. Install export templates for your Godot version: **Editor → Manage Export
+   Templates → Download**.
+2. **Project → Export → Web** (preset is preconfigured in `export_presets.cfg`):
+   - `variant/thread_support=false`
+   - `vram_texture_compression/for_desktop=true` and `for_mobile=true`
+   - `progressive_web_app/enabled=true` (installable, landscape, offline cache)
+   - `html/canvas_resize_policy=2` (Adaptive)
+3. Export to `build/web/index.html`.
+4. Test locally:
+
+   ```powershell
+   python tools/serve.py build/web 8080
+   ```
+
+   Then open `http://localhost:8080/`. On a phone, use your machine's LAN IP
+   (or deploy to HTTPS — browsers require a secure context for gamepad, pointer
+   lock, and PWA features).
+
+### Hosting checklist
+
+- Serve over **HTTPS** (localhost is exempt).
+- Deliver `.wasm` with MIME type **`application/wasm`** and `.pck` as
+  `application/octet-stream`.
+- Enable **Brotli or gzip** compression for `.wasm` and `.pck` (WASM shrinks to
+  ~25% of its original size).
+- No COOP/COEP headers needed for this single-threaded export. If you later
+  enable `variant/thread_support=true`, serve:
+  ```
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+  ```
+
+## Project layout
+
+- `scripts/flight_input.gd` — keyboard / pointer-lock mouse / gamepad / touch normalization
+- `scripts/drone.gd` — fixed-timestep quaternion flight model, battery, gates, motor audio
+- `scripts/world.gd` — procedural sky, fog, ground grid, 8-gate course, pylons
+- `scripts/hud.gd` — menus, analog FX, quality tiers, touch sticks
+- `scripts/osd.gd` — vector OSD drawing, artificial horizon, notices
+- `scripts/touch_stick.gd` — on-screen virtual gimbal stick
+- `shaders/analog_fx.gdshader` — scanlines/static/vignette analog feed look
+- `tools/make_motor_wav.py` — regenerates `assets/motor_loop.wav`
+
+## Known web limitations
+
+- No `Thread`, `AudioEffect*`, reverb, doppler, or `AudioStreamGenerator` in
+  single-threaded Sample audio mode.
+- No low-level UDP/TCP (`ENet`); multiplayer must use `WebSocketPeer` or WebRTC.
+- Background tabs pause `_physics_process`; handle disconnect/re-arm.
+- `user://` persistence relies on IndexedDB/cookies (not available in incognito).
+- Direct RC transmitter (CRSF/SBUS) needs a WebSerial/WebSocket JS bridge, which
+  is desktop-Chromium only.
