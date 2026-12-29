@@ -33,8 +33,8 @@ func _ready() -> void:
 	add_child(signal_loss)
 
 
-func set_low_quality(enabled: bool) -> void:
-	_mat.set_shader_parameter("taps", 5 if enabled else 12)
+func set_low_quality(level: int) -> void:
+	_mat.set_shader_parameter("taps", 12 if level == 0 else (8 if level == 1 else 5))
 
 
 func _process(delta: float) -> void:

@@ -13,6 +13,7 @@ signal kamikaze_toggled()
 signal lessons_toggled()
 
 const SETTINGS_PATH := "user://settings.cfg"
+const QUALITY_NAMES := ["HIGH", "MID", "LOW", "MOBILE"]
 const CONTROLS := [
 	["Lean / move", "W  A  S  D"],
 	["Turn", "Mouse  or  Q / E"],
@@ -28,7 +29,7 @@ const CONTROLS := [
 ]
 
 var drone: FpvDrone
-var quality: int = 0  # 0 = High, 1 = Mobile
+var quality: int = 0  # 0 = High, 1 = Mid range, 2 = Low end, 3 = Mobile
 var touch_mode: bool = false
 
 var analog_fx: ColorRect
@@ -58,6 +59,17 @@ var touch: FpvTouchControls
 
 
 func _ready() -> void:
+	if _settings.load(SETTINGS_PATH) != OK:
+		# Settings from when the game was called FPV Web.
+		_settings.load(OS.get_user_data_dir().get_base_dir().path_join("FPV Web/settings.cfg"))
+	# Auto-detect mobile on first run; saved preference wins on later runs.
+	var saved: Variant = _settings.get_value("display", "quality", -1)
+	if saved != null and int(saved) >= 0:
+		quality = int(saved)
+	elif OS.has_feature("web") or OS.has_feature("mobile"):
+		quality = 3
+	else:
+		quality = 0
 	_build_analog_fx()
 	_build_osd()
 	touch = FpvTouchControls.new()
@@ -150,10 +162,17 @@ func _process(delta: float) -> void:
 
 
 func set_quality(q: int) -> void:
-	quality = clampi(q, 0, 1)
+	quality = clampi(q, 0, QUALITY_NAMES.size() - 1)
 	for button in _quality_buttons:
-		button.text = "QUALITY: " + ("LOW" if quality == 1 else "HIGH")
+		button.text = "QUALITY: " + QUALITY_NAMES[quality]
 	quality_changed.emit(quality)
+
+
+## The player's own choice, kept for next time.
+func _next_quality() -> void:
+	set_quality((quality + 1) % QUALITY_NAMES.size())
+	_settings.set_value("display", "quality", quality)
+	_settings.save(SETTINGS_PATH)
 
 
 func set_touch_mode(enabled: bool) -> void:
@@ -349,7 +368,7 @@ func _make_settings_page() -> Control:
 
 	var row := _button_row(page)
 	_flight_buttons.append(_button(row, "", func(): mode_toggled.emit()))
-	_quality_buttons.append(_button(row, "", func(): set_quality(1 - quality)))
+	_quality_buttons.append(_button(row, "", _next_quality))
 	_button(row, "PHYSICS", _toggle_physics_panel)
 
 	var tabs := _button_row(page)
@@ -478,9 +497,6 @@ func _update_save_button() -> void:
 ## Sliders for everything in FpvDrone.TUNING. Changes apply at once, SAVE keeps them.
 func _build_physics_panel() -> void:
 	var file := _settings
-	if file.load(SETTINGS_PATH) != OK:
-		# Settings from when the game was called FPV Web.
-		file.load(OS.get_user_data_dir().get_base_dir().path_join("FPV Web/settings.cfg"))
 	_physics_panel = PanelContainer.new()
 	_physics_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
 	_physics_panel.offset_left = -330

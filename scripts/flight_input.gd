@@ -9,6 +9,7 @@ signal pad_connected(pad_name: String)
 signal pad_lost(was_flying: bool)
 
 const DEADZONE := 0.10
+const TOUCH_DEADZONE := 0.06  # smaller than stick/gamepad; fingers are imprecise
 const RADIO_DEADZONE := 0.02
 const KEY_RAMP := 6.0  # how fast a held key reaches full stick
 const ACRO_KEY_LIMIT := 0.45  # keys are on/off, so cap them in ACRO
@@ -178,7 +179,7 @@ func poll(delta: float, angle_mode: bool, easy := false) -> void:
 			pad_climb = clampf(up + triggers, -1.0, 1.0)
 			pad_throttle = maxf(pad_climb, 0.0)
 
-	var touch_throttle := clampf(-touch_left.y, 0.0, 1.0)
+	var touch_throttle := clampf(-_dz(touch_left.y, TOUCH_DEADZONE), 0.0, 1.0)
 	var touch_yaw := _dz(touch_left.x)
 	var touch_roll := _dz(touch_right.x)
 	var touch_pitch := _dz(touch_right.y)
