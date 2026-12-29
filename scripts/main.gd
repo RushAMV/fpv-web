@@ -119,7 +119,11 @@ func _ready() -> void:
 	hud.set_time_name(night)
 	hud.time_toggled.connect(_toggle_night)
 	hud.touch.goggles_pressed.connect(_toggle_goggles)
+	var kept := hud.saved_flight_mode()
+	drone.angle_mode = kept != "ACRO"
+	drone.easy = kept == "EASY"
 	hud.set_flight_mode(drone.mode_name())
+	hud.touch.mode_pressed.connect(_toggle_mode)
 
 	control.pad_connected.connect(func(pad_name: String): hud.show_notice("CONTROLLER: " + pad_name, 2.5))
 	control.pad_lost.connect(func(in_use: bool):
@@ -328,6 +332,7 @@ func _start_flight() -> void:
 	if _touch_mode:
 		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 		control.mouse_look_enabled = false
+		_had_pointer_lock = false  # nothing to lose on a touchscreen
 	else:
 		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 		control.mouse_look_enabled = true
@@ -396,6 +401,7 @@ func _toggle_mode() -> void:
 	if _flying and not _touch_mode and not control.pad_used:
 		control.set_key_throttle(drone.throttle_smooth)
 	hud.set_flight_mode(drone.mode_name())
+	hud.keep_flight_mode(drone.mode_name())
 	hud.show_notice("FLIGHT MODE: " + drone.mode_name(), 1.2)
 
 

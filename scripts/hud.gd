@@ -483,9 +483,19 @@ func _show_settings(menu: Control, on: bool) -> void:
 	menu.get_node("MenuPage").visible = not on
 
 
+func saved_flight_mode() -> String:
+	return _settings.get_value("game", "flight_mode", "ANGLE")
+
+
+func keep_flight_mode(mode_name: String) -> void:
+	_settings.set_value("game", "flight_mode", mode_name)
+	_settings.save(SETTINGS_PATH)
+
+
 func set_flight_mode(mode_name: String) -> void:
 	for button in _flight_buttons:
 		button.text = "FLIGHT MODE: " + mode_name
+	touch.mode = mode_name
 	var rows := ACRO_CONTROLS if mode_name == "ACRO" else CONTROLS
 	for i in _key_cells.size():
 		var row := i % (ACRO_CONTROLS.size() * 2)  # the page exists twice

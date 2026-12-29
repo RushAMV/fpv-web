@@ -279,7 +279,9 @@ func _is_aiming() -> bool:
 ## ANGLE with a mouse: the view banks with the drone and dips when it leans into a move,
 ## then settles back on the aim, so the crosshair shows where the drone is heading.
 func _steady_camera(delta: float) -> void:
-	if not _is_aiming():
+	# Phones get the steady view too, except on a dive, where leaning is aiming.
+	var thumbs := angle_mode and not easy and strike == null and control != null and control.touch_used and not control.pad_used
+	if not _is_aiming() and not thumbs:
 		_aim_camera()
 		return
 	var body := Basis(orientation)

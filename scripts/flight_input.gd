@@ -19,6 +19,8 @@ const ACRO_KEY_LIMIT := 0.45  # keys are on/off, so cap them in ACRO
 const KEY_THROTTLE_RATE := 0.6  # ACRO throttle change per second
 const MOUSE_SENSITIVITY := 0.0024
 const LOOK_SENSITIVITY := 0.0022  # EASY, radians per pixel
+const TOUCH_LOOK := 0.0036  # EASY on a phone, radians per swiped pixel
+const TOUCH_ACRO := Vector3(0.6, 0.7, 0.6)  # pitch, yaw, roll: a thumb is no precise stick
 const LOOK_RATE := Vector2(2.7, 1.9)  # EASY, radians per second at full stick
 
 var throttle: float = 0.0  # ACRO: direct motor power
@@ -38,6 +40,8 @@ var _mouse_look: Vector2 = Vector2.ZERO
 
 var touch_left: Vector2 = Vector2.ZERO
 var touch_right: Vector2 = Vector2.ZERO
+var touch_look: Vector2 = Vector2.ZERO  # EASY: pixels swiped since the last tick
+var touch_climb: float = 0.0  # EASY: up and down buttons
 var touch_boost: bool = false
 var touch_used: bool = false  # playing on a touchscreen
 
@@ -123,6 +127,7 @@ func reset_throttle() -> void:
 	mouse_yaw = 0.0
 	mouse_pitch = 0.0
 	_mouse_look = Vector2.ZERO
+	touch_look = Vector2.ZERO
 
 
 func set_key_throttle(power: float) -> void:
@@ -198,9 +203,22 @@ func poll(delta: float, angle_mode: bool, easy := false) -> void:
 			pad_throttle = pad_climb * 0.5 + 0.5
 
 	var touch_throttle := -_dz(touch_left.y, TOUCH_DEADZONE) * 0.5 + 0.5
-	var touch_yaw := _dz(touch_left.x)
-	var touch_roll := _dz(touch_right.x)
-	var touch_pitch := _dz(touch_right.y)
+	var left := _thumb(touch_left)
+	var right := _thumb(touch_right)
+	var touch_yaw := left.x
+	var touch_roll := right.x
+	var touch_pitch := right.y
+	var touch_up := -left.y
+	if easy:
+		# Like other phone games: the left thumb moves, the right one swipes to look.
+		touch_yaw = 0.0
+		touch_roll = left.x
+		touch_pitch = left.y
+		touch_up = touch_climb
+	elif acro:
+		touch_pitch *= TOUCH_ACRO.x
+		touch_yaw *= TOUCH_ACRO.y
+		touch_roll *= TOUCH_ACRO.z
 
 	# Mouse look acts as a decaying rate command so it feels like a rate stick.
 	var mouse_yaw_rate := clampf(mouse_yaw * 10.0, -1.0, 1.0)
@@ -222,14 +240,28 @@ func poll(delta: float, angle_mode: bool, easy := false) -> void:
 	throttle = stick_up if pad_used and is_radio() else _power(stick_up)
 	left_stick = Vector2(yaw, stick_up * 2.0 - 1.0)
 	right_stick = Vector2(roll, -pitch)
-	climb = _pick(kb_climb, pad_climb, -_dz(touch_left.y), 0.0)
+	climb = _pick(kb_climb, pad_climb, touch_up, 0.0)
 	if easy:
 		look_stick.x = clampf(look_stick.x + yaw, -1.0, 1.0)
 		look_stick *= look_stick.abs().lerp(Vector2.ONE, 0.4)  # gentle around the centre
-		look = _mouse_look + look_stick * LOOK_RATE * delta
+		look = _mouse_look + look_stick * LOOK_RATE * delta + Vector2(touch_look.x, -touch_look.y) * TOUCH_LOOK
 	else:
 		look = _mouse_look if angle_mode else Vector2.ZERO
 	_mouse_look = Vector2.ZERO
+	touch_look = Vector2.ZERO
+
+
+## A thumb never moves perfectly straight, so the weaker direction counts for less, and
+## the middle of the stick is gentle.
+func _thumb(at: Vector2) -> Vector2:
+	var big := maxf(absf(at.x), absf(at.y))
+	if big < TOUCH_DEADZONE:
+		return Vector2.ZERO
+	var out := Vector2.ZERO
+	for i in 2:
+		var v := _dz(at[i], TOUCH_DEADZONE) * smoothstep(0.1, 0.45, absf(at[i]) / big)
+		out[i] = v * lerpf(absf(v), 1.0, 0.45)
+	return out
 
 
 func _dz(v: float, zone := DEADZONE) -> float:
