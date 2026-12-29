@@ -16,12 +16,12 @@ concurrency:
 
 env:
   GODOT: https://github.com/godotengine/godot/releases/download/4.8-stable
-  EDITOR_SHA: dfeed8673bc0795672fd895cec7ec0b0a7fe11185b1bff75cfe9883af6f1868a
+  EDITOR_SHA: 257f25b6b488a922db01ada7bb417284d77b8655cde27bb7f52a2835db39fdde
   TEMPLATES_SHA: b8469c093e25fab3b78c8e3e12474cd962550116ba363eac7bb83adc9c730c78
 
 jobs:
   ipa:
-    runs-on: macos-15
+    runs-on: macos-15-intel  # the Apple chip machines are often fully booked
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +30,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 -o editor.zip "$GODOT/Godot_v4.8-stable_macos.arm64.zip"
+          curl -fsSL --retry 3 -o editor.zip "$GODOT/Godot_v4.8-stable_macos.x86_64.zip"
           curl -fsSL --retry 3 -o templates.tpz "$GODOT/Godot_v4.8-stable_export_templates.tpz"
           echo "$EDITOR_SHA  editor.zip" | shasum -a 256 -c
           echo "$TEMPLATES_SHA  templates.tpz" | shasum -a 256 -c
