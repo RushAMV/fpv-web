@@ -8,9 +8,11 @@ signal flight_paused()
 signal reset_requested()
 signal mode_toggled()
 signal quality_changed(quality: int)
+signal soldiers_changed(armed: bool)
 signal map_toggled()
 signal kamikaze_toggled()
 signal lessons_toggled()
+signal time_toggled()
 
 const SETTINGS_PATH := "user://settings.cfg"
 const QUALITY_NAMES := ["HIGH", "MID", "LOW", "MOBILE"]
@@ -20,12 +22,20 @@ const CONTROLS := [
 	["Aim up / down", "Mouse"],
 	["Climb / sink", "Space / C"],
 	["Boost", "Shift"],
+	["Night vision", "V"],
 	["Detonate (kamikaze)", "G"],
 	["Flight mode", "F"],
 	["Restart", "R"],
 	["Pause", "Esc"],
 	["Skip a lesson", "N"],
 	["Analog static", "H"],
+]
+## The first rows in ACRO: the left hand is the left stick, the right hand the right one.
+const ACRO_CONTROLS := [
+	["Throttle", "W / S"],
+	["Yaw (turn)", "A / D"],
+	["Pitch (tip)", "Mouse  or  Up / Down"],
+	["Roll (tilt)", "Mouse  or  Left / Right"],
 ]
 
 var drone: FpvDrone
@@ -42,10 +52,14 @@ var _pause_subtitle: Label
 var _pause_button: Button
 var _map_buttons: Array[Button] = []
 var _mode_buttons: Array[Button] = []
+var _time_buttons: Array[Button] = []
 var _lesson_buttons: Array[Button] = []
 var _diagrams: Array[FpvPadDiagram] = []
+var _key_cells: Array[Label] = []  # the rows that ACRO changes
 var _flight_buttons: Array[Button] = []
 var _quality_buttons: Array[Button] = []
+var soldiers_armed: bool = true
+var _soldier_button: Button
 var lessons: FpvLessons
 var _card: FpvLessonCard
 var _physics_panel: PanelContainer
@@ -66,10 +80,11 @@ func _ready() -> void:
 	var saved: Variant = _settings.get_value("display", "quality", -1)
 	if saved != null and int(saved) >= 0:
 		quality = int(saved)
-	elif OS.has_feature("web") or OS.has_feature("mobile"):
+	elif OS.has_feature("mobile"):
 		quality = 3
 	else:
 		quality = 0
+	soldiers_armed = bool(_settings.get_value("game", "soldiers_armed", true))
 	_build_analog_fx()
 	_build_osd()
 	touch = FpvTouchControls.new()
@@ -102,6 +117,11 @@ func set_map_name(map_name: String) -> void:
 func set_mode_name(kamikaze: bool) -> void:
 	for button in _mode_buttons:
 		button.text = "MODE: " + ("KAMIKAZE" if kamikaze else "NORMAL")
+
+
+func set_time_name(night: bool) -> void:
+	for button in _time_buttons:
+		button.text = "TIME: " + ("NIGHT" if night else "DAY")
 
 
 func set_lessons(p_lessons: FpvLessons) -> void:
@@ -169,6 +189,18 @@ func set_quality(q: int) -> void:
 
 
 ## The player's own choice, kept for next time.
+func _toggle_soldiers() -> void:
+	soldiers_armed = not soldiers_armed
+	_settings.set_value("game", "soldiers_armed", soldiers_armed)
+	_settings.save(SETTINGS_PATH)
+	_name_soldiers()
+	soldiers_changed.emit(soldiers_armed)
+
+
+func _name_soldiers() -> void:
+	_soldier_button.text = "SOLDIERS: " + ("SHOOT" if soldiers_armed else "HIDE ONLY")
+
+
 func _next_quality() -> void:
 	set_quality((quality + 1) % QUALITY_NAMES.size())
 	_settings.set_value("display", "quality", quality)
@@ -327,6 +359,7 @@ func _make_menu(title: String, subtitle: String, button_text: String) -> Control
 	var row := _button_row(box)
 	_map_buttons.append(_button(row, "", func(): map_toggled.emit()))
 	_mode_buttons.append(_button(row, "", func(): kamikaze_toggled.emit()))
+	_time_buttons.append(_button(row, "", func(): time_toggled.emit()))
 	_button(row, "RESTART", func(): reset_requested.emit()).name = "RestartButton"
 	_button(row, "SETTINGS", open_settings).name = "SettingsButton"
 
@@ -369,6 +402,8 @@ func _make_settings_page() -> Control:
 	var row := _button_row(page)
 	_flight_buttons.append(_button(row, "", func(): mode_toggled.emit()))
 	_quality_buttons.append(_button(row, "", _next_quality))
+	_soldier_button = _button(row, "", _toggle_soldiers)
+	_name_soldiers()
 	_button(row, "PHYSICS", _toggle_physics_panel)
 
 	var tabs := _button_row(page)
@@ -397,6 +432,8 @@ func _make_settings_page() -> Control:
 			var cell := _label(line[column], 15, Color(0.94, 0.95, 0.95) if column == 1 else Color(0.70, 0.76, 0.80))
 			cell.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 			grid.add_child(cell)
+			if CONTROLS.find(line) < ACRO_CONTROLS.size():
+				_key_cells.append(cell)
 	var diagram := FpvPadDiagram.new()
 	diagram.name = "PadControls"
 	both.add_child(diagram)
@@ -449,6 +486,10 @@ func _show_settings(menu: Control, on: bool) -> void:
 func set_flight_mode(mode_name: String) -> void:
 	for button in _flight_buttons:
 		button.text = "FLIGHT MODE: " + mode_name
+	var rows := ACRO_CONTROLS if mode_name == "ACRO" else CONTROLS
+	for i in _key_cells.size():
+		var row := i % (ACRO_CONTROLS.size() * 2)  # the page exists twice
+		_key_cells[i].text = rows[row / 2][row % 2]
 
 
 func _toggle_physics_panel() -> void:

@@ -27,13 +27,16 @@ func _draw() -> void:
 	draw_rect(Rect2(161, 104, 3, 8), LINE)
 	_ring(Vector2(132, 108), 10.0, false)
 	draw_arc(Vector2(132, 108), 4.5, -PI * 0.25, PI * 1.4, 16, LINE, 1.5, true)
+	_ring(Vector2(104, 108), 10.0, false)
+	draw_circle(Vector2(104, 108), 3.0, LINE, true, -1.0, true)
 	draw_set_transform(Vector2.ZERO)
 
 	var easy := drone != null and drone.easy
 	var acro := drone != null and not drone.easy and not drone.angle_mode
 	_left(142.0, [["BOOST", "Tap on, tap off"]], [Vector2(-165, 142)])
-	_left(220.0, [["LEFT THUMB", ""], ["Up / down", "Power" if acro else "Climb, sink"], ["Sideways", "Turn"]], [Vector2(-160, 220)])
+	_left(220.0, [["LEFT THUMB", ""], ["Up / down", "Throttle" if acro else "Climb, sink"], ["Sideways", "Yaw" if acro else "Turn"]], [Vector2(-160, 220)])
+	_right(48.0, [["NIGHT VISION", ""]], [Vector2(104, 48), Vector2(104, 98)])
 	_right(75.0, [["RESTART", ""]], [Vector2(132, 75), Vector2(132, 98)])
 	_right(108.0, [["PAUSE", ""]], [Vector2(170, 108)])
 	_right(142.0, [["BOOM", "Kamikaze only"]], [Vector2(165, 142)])
-	_right(220.0, [["RIGHT THUMB", ""], ["", "Move" if easy else ("Pitch and roll" if acro else "Lean to move")]], [Vector2(160, 220)])
+	_right(220.0, [["RIGHT THUMB", ""], ["Up / down", "Pitch"], ["Sideways", "Roll"]] if acro else [["RIGHT THUMB", ""], ["", "Move" if easy else "Lean to move"]], [Vector2(160, 220)])

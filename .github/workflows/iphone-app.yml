@@ -1,0 +1,101 @@
+# Builds an unsigned Rushwing.ipa. Download it from the run's Artifacts, then sign and
+# install it with your own Apple ID (Sideloadly or AltStore).
+name: iPhone app
+
+on:
+  push:
+    branches: [playable-fixes]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GODOT: https://github.com/godotengine/godot/releases/download/4.8-stable
+  EDITOR_SHA: dfeed8673bc0795672fd895cec7ec0b0a7fe11185b1bff75cfe9883af6f1868a
+  TEMPLATES_SHA: b8469c093e25fab3b78c8e3e12474cd962550116ba363eac7bb83adc9c730c78
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get Godot 4.8 and its iOS template
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o editor.zip "$GODOT/Godot_v4.8-stable_macos.arm64.zip"
+          curl -fsSL --retry 3 -o templates.tpz "$GODOT/Godot_v4.8-stable_export_templates.tpz"
+          echo "$EDITOR_SHA  editor.zip" | shasum -a 256 -c
+          echo "$TEMPLATES_SHA  templates.tpz" | shasum -a 256 -c
+          unzip -q editor.zip -d editor
+          to="$HOME/Library/Application Support/Godot/export_templates/4.8.stable"
+          mkdir -p "$to"
+          unzip -q -j templates.tpz templates/ios.zip templates/version.txt -d "$to"
+          rm templates.tpz
+          cat "$to/version.txt"
+          bin="$(find "$PWD/editor" -path '*/Contents/MacOS/*' -type f | head -1)"
+          echo "GODOT_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Make the Xcode project
+        run: |
+          set -euo pipefail
+          "$GODOT_BIN" --headless --path . --import
+          mkdir -p build/ios
+          "$GODOT_BIN" --headless --path . --export-release iOS build/ios/Rushwing.ipa
+          ls build/ios
+          test -d build/ios/Rushwing.xcodeproj
+
+      - name: Build the app
+        run: |
+          set -euo pipefail
+          cd build/ios
+          xcodebuild -project Rushwing.xcodeproj -scheme Rushwing -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/device" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet build
+          app="$RUNNER_TEMP/device/Build/Products/Release-iphoneos/Rushwing.app"
+          test -s "$app/Rushwing.pck"
+          lipo -info "$app/Rushwing"
+          mkdir -p "$RUNNER_TEMP/out/Payload"
+          cp -R "$app" "$RUNNER_TEMP/out/Payload/"
+          cd "$RUNNER_TEMP/out"
+          zip -qry Rushwing.ipa Payload
+          ls -lh Rushwing.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rushwing-ipa
+          path: ${{ runner.temp }}/out/Rushwing.ipa
+          if-no-files-found: error
+
+      # Proof that it opens; a problem here does not hold back the IPA.
+      - name: Start it in the iPhone simulator
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          cd build/ios
+          xcodebuild -project Rushwing.xcodeproj -scheme Rushwing -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/sim" \
+            CODE_SIGNING_ALLOWED=NO -quiet build
+          id="$(xcrun simctl list devices available | grep -m1 'iPhone' | grep -oE '[0-9A-F-]{36}')"
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" "$RUNNER_TEMP/sim/Build/Products/Release-iphonesimulator/Rushwing.app"
+          xcrun simctl launch "$id" com.rushamv.rushwing
+          sleep 45
+          xcrun simctl io "$id" screenshot "$RUNNER_TEMP/simulator.png"
+          xcrun simctl spawn "$id" launchctl list | grep com.rushamv.rushwing
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-picture
+          path: ${{ runner.temp }}/simulator.png
+          if-no-files-found: ignore

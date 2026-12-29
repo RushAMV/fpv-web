@@ -96,6 +96,20 @@ func set_low_quality(enabled: bool) -> void:
 		_water_mat.set_shader_parameter("use_mirror", not enabled)
 
 
+func set_goggles(on: bool) -> void:
+	super(on)
+	if _mirror != null and not low_quality:  # cold water mirrors nothing
+		_mirror.render_target_update_mode = SubViewport.UPDATE_DISABLED if on else SubViewport.UPDATE_ALWAYS
+
+
+func _dim(env: Environment) -> void:
+	super(env)
+	if _mirror_camera != null:
+		super(_mirror_camera.environment)
+	for mat in _lit:
+		mat.set_shader_parameter("bounce", 0.12 if night else 1.0)
+
+
 func ground_height(x: float, z: float) -> float:
 	var d := Vector2(x - center.x, z - center.y).length()
 	var n := _noise.get_noise_2d(x * 0.045, z * 0.045)
@@ -174,7 +188,7 @@ func light_at(p: Vector3) -> Vector2:
 ## The camera opens up in dark rooms, so the windows burn out as on real footage.
 func _adapt(delta: float) -> void:
 	var cam := get_viewport().get_camera_3d()
-	if not town or cam == null:
+	if not town or cam == null or goggles:
 		return
 	var l := light_at(cam.global_position - cam.global_basis.z * 1.5)
 	var want := clampf(1.0 / (0.52 + 0.55 * l.x + 0.25 * l.y), 0.92, 1.95)
@@ -184,7 +198,7 @@ func _adapt(delta: float) -> void:
 
 func _process(delta: float) -> void:
 	_adapt(delta)
-	if low_quality or _mirror == null:
+	if low_quality or goggles or _mirror == null:
 		return
 	var cam := get_viewport().get_camera_3d()
 	if cam == null:
@@ -377,6 +391,7 @@ func _load_light() -> void:
 
 func _use_light(mat: ShaderMaterial) -> void:
 	if _light_tex != null:
+		_lit.append(mat)
 		mat.set_shader_parameter("light_vol", _light_tex)
 		mat.set_shader_parameter("vol_on", true)
 		mat.set_shader_parameter("vol_origin", Vector3(map_rect.position.x, 0.0, map_rect.position.y))
@@ -421,7 +436,8 @@ func _build_course() -> void:
 	_chimney(Vector3(66.0, 0.0, -44.0), 44.0, 3.2, 2.2)
 	_silos()
 	_gas_tank(Vector3(50.0, 0.0, -32.0))
-	_housing()
+	_housing(HOUSING)
+	_yard_walls()
 	_pipes()
 	_mast(Vector3(-17.5, 0.0, -20.0), 27.0)
 	_small_props()
@@ -432,7 +448,7 @@ func _build_course() -> void:
 	_plants()
 
 
-func _housing() -> void:
+func _housing(list: Array[Dictionary]) -> void:
 	var glass := StandardMaterial3D.new()
 	glass.albedo_color = Color(0.16, 0.18, 0.18, 0.55)
 	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -446,11 +462,13 @@ func _housing() -> void:
 		"brick": _surface("brick", 2.2, {"tint": Color(0.80, 0.76, 0.72)}),
 		"rust": _surface("rust", 2.0, {"tint": Color(0.80, 0.78, 0.76), "base_roughness": 0.75}),
 		"glass": glass,
-	}, 77)
-	for spec in HOUSING:
+	}, ground_height)
+	people = FpvPeople.new()
+	for spec in list:
 		_solids.append(FpvBlocks.footprint(spec).grow(1.5))
 		blocks.build(self, spec)
-	_yard_walls()
+		people.homes.append(blocks.home)
+	add_child(people)
 
 
 ## Precast fence panels, sheet-iron lean-tos and pallets between the blocks.
@@ -506,7 +524,7 @@ func _yard_walls() -> void:
 			timber.box(Vector3(p.x, g + s * 0.5, p.y), Vector3(s * 1.3, s, s), Color(0.9, 0.85, 0.8), yaw)
 		else:
 			for k in 6:
-				timber.box(Vector3(p.x, g + 0.05 + 0.04 * k, p.y) + yaw * Vector3(rng.randf_range(-0.6, 0.6), 0.0, 0.0), Vector3(0.16, 0.05, rng.randf_range(1.2, 2.8)), Color(0.85, 0.8, 0.75), yaw * Basis(Vector3.UP, rng.randfn(0.0, 0.5)), false)
+				timber.box(Vector3(p.x, g + 0.05 + 0.04 * k, p.y) + yaw * Vector3(rng.randf_range(-0.6, 0.6) * (1.0 - k * 0.15), 0.0, 0.0), Vector3(0.16, 0.05, rng.randf_range(1.2, 2.8)), Color(0.85, 0.8, 0.75), yaw * Basis(Vector3.UP, rng.randfn(0.0, 0.5)), false)
 	panels.commit(self, _surface("stucco", 3.0, {"tint": Color(0.80, 0.84, 0.76)}))
 	iron.commit(self, _surface("rust", 2.4, {"tint": Color(0.86, 0.86, 0.86), "metal": 0.2, "base_roughness": 0.6}))
 	timber.commit(self, _surface("wood", 1.3))
@@ -752,9 +770,10 @@ func _small_props() -> void:
 			continue
 		var big := _rng.randf() < 0.22
 		var s := Vector3(_rng.randf_range(0.7, 2.0), _rng.randf_range(0.18, 0.4), _rng.randf_range(0.5, 1.3)) if big else Vector3(_rng.randf_range(0.12, 0.5), _rng.randf_range(0.1, 0.35), _rng.randf_range(0.12, 0.45))
-		var basis := Basis.from_euler(Vector3(_rng.randf_range(-0.4, 0.4), _rng.randf() * TAU, _rng.randf_range(-0.4, 0.4)))
+		var lean := 0.12 if big else 0.4
+		var basis := Basis.from_euler(Vector3(_rng.randf_range(-lean, lean), _rng.randf() * TAU, _rng.randf_range(-lean, lean)))
 		var kit := _brick if _rng.randf() < 0.25 else _concrete
-		kit.box(Vector3(p.x, ground_height(p.x, p.y) + s.y * 0.4, p.y), s, _shade(1.0), basis, big)
+		kit.box(Vector3(p.x, ground_height(p.x, p.y) + s.y * 0.25, p.y), s, _shade(1.0), basis, big)
 	# Oil drums, a few tipped over.
 	for i in 22:
 		var p := Vector2(_rng.randf_range(-23.0, 24.0), _rng.randf_range(-24.0, 52.0))
@@ -864,6 +883,7 @@ func _off_route(p: Vector2, margin: float) -> bool:
 
 func _foliage_material(tex: String, wind: float, tint := Color.WHITE) -> ShaderMaterial:
 	var mat := ShaderMaterial.new()
+	mat.set_shader_parameter("heat", 0.66 if tex.begins_with("leaves") else 0.40)
 	mat.shader = load("res://shaders/foliage.gdshader")
 	mat.set_shader_parameter("tex", load("res://assets/tex/%s.png" % tex))
 	mat.set_shader_parameter("wind", wind)
@@ -872,7 +892,7 @@ func _foliage_material(tex: String, wind: float, tint := Color.WHITE) -> ShaderM
 
 
 func _plants() -> void:
-	var bark := _surface("dirt", 1.2, {"use_uv": true, "tint": Color(0.62, 0.52, 0.45), "moss": 0.4})
+	var bark := _surface("dirt", 1.2, {"use_uv": true, "heat": 0.80, "tint": Color(0.62, 0.52, 0.45), "moss": 0.4})
 	var tree_a := _tree_mesh(7.5, 2.7, 6, 34, bark, _foliage_material("leaves", 0.10))
 	var tree_b := _tree_mesh(10.5, 3.3, 8, 34, bark, _foliage_material("leaves_b", 0.12))
 	var bush := _bush_mesh(_foliage_material("leaves", 0.05))

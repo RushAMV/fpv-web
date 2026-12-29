@@ -86,14 +86,15 @@ func _draw() -> void:
 
 	var easy := drone != null and drone.easy
 	var acro := drone != null and not drone.easy and not drone.angle_mode
-	var up := "Power" if acro else "Climb"
-	var down := "" if acro else "Sink"
+	var up := "More throttle" if acro else "Climb"
+	var down := "Less throttle" if acro else "Sink"
 	_left(33.0, [["VIEW", "Restart"]], [Vector2(-62, 33), Vector2(-45, 46)])
 	if easy:
 		_left(91.0, [["LEFT STICK", ""], ["", "Move"]], [Vector2(-107, 91)])
 	else:
-		_left(88.0, [["LEFT STICK", ""], ["Up / down", "Power" if acro else "Climb, sink"], ["Sideways", "Turn"]], [Vector2(-107, 88)])
+		_left(88.0, [["LEFT STICK", ""], ["Up / down", "Throttle" if acro else "Climb, sink"], ["Sideways", "Yaw" if acro else "Turn"]], [Vector2(-107, 88)])
 	_left(164.0, [["D-PAD", ""], ["Up / down", "Camera tilt"], ["Right", "Skip a lesson"]], [Vector2(-200, 164), Vector2(-170, 146), Vector2(-53, 146)])
+	_left(TOP_VIEW + 62.0, [["LB", "Night vision"]], [Vector2(-121, TOP_VIEW + 62.0)])
 	if not down.is_empty():
 		_left(TOP_VIEW + 126.0, [["LT", down]], [Vector2(-112, TOP_VIEW + 126.0)])
 
@@ -102,7 +103,7 @@ func _draw() -> void:
 	_right(68.0, [["Y", "Flight mode"]], [Vector2(119.5, 68)])
 	_right(93.0, [["B", "Back"]], [Vector2(145.5, 93)])
 	_right(118.0, [["A", "Select in menus"]], [Vector2(119.5, 118)])
-	_right(150.0, [["RIGHT STICK", ""], ["", "Look around" if easy else ("Pitch and roll" if acro else "Lean to move")]], [Vector2(52, 150)])
+	_right(166.0 if acro else 150.0, [["RIGHT STICK", ""], ["Up / down", "Pitch"], ["Sideways", "Roll"]] if acro else [["RIGHT STICK", ""], ["", "Look around" if easy else "Lean to move"]], [Vector2(200, 166), Vector2(172, 150), Vector2(52, 150)] if acro else [Vector2(52, 150)])
 	_right(TOP_VIEW + 62.0, [["RB", "Boost"]], [Vector2(121, TOP_VIEW + 62.0)])
 	_right(TOP_VIEW + 126.0, [["RT", up]], [Vector2(112, TOP_VIEW + 126.0)])
 

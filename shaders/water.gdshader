@@ -6,6 +6,7 @@ render_mode cull_disabled, shadows_disabled;
 uniform sampler2D mirror_tex : source_color, repeat_disable, filter_linear;
 uniform sampler2D noise_tex : repeat_enable, filter_linear_mipmap;
 uniform sampler2D depth_map : repeat_disable, filter_linear;  // water depth in metres
+global uniform float thermal;
 uniform vec4 map_rect;  // x, z, width, depth covered by depth_map
 uniform bool use_mirror = true;
 uniform vec3 sky_color : source_color = vec3(0.62, 0.70, 0.78);
@@ -35,8 +36,12 @@ void fragment() {
 	}
 	ALBEDO = murk * (1.0 - fresnel);
 	EMISSION = mirror * fresnel * 0.92;
+	if (thermal > 0.5) {
+		ALBEDO = vec3(0.0);
+		EMISSION = vec3(0.005 + 0.006 * r1.x);
+	}
 	ROUGHNESS = 0.08;
-	SPECULAR = 0.5;
+	SPECULAR = thermal > 0.5 ? 0.0 : 0.5;
 	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
 	float body = mix(0.25, 0.96, smoothstep(0.0, 0.55, depth));
 	ALPHA = smoothstep(-0.02, 0.05, depth) * max(body, fresnel);

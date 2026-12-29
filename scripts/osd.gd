@@ -46,6 +46,8 @@ func _process(delta: float) -> void:
 func _draw() -> void:
 	if _font == null or drone == null:
 		return
+	if drone.crashed_state and drone.strike == null:
+		return  # the crash is seen from outside
 	var c := size * 0.5
 	var cyan := Color(0.25, 0.98, 0.88, 0.92)
 	var orange := Color(1.0, 0.62, 0.22, 0.92)
@@ -53,33 +55,8 @@ func _draw() -> void:
 	var warn := Color(1.0, 0.25, 0.25, 0.95)
 	var margin := 22.0
 
-	# Center crosshair
-	var ch := 14.0
-	draw_line(c + Vector2(-ch, 0), c + Vector2(-4, 0), cyan, 2.0)
-	draw_line(c + Vector2(4, 0), c + Vector2(ch, 0), cyan, 2.0)
-	draw_line(c + Vector2(0, -ch), c + Vector2(0, -4), cyan, 2.0)
-	draw_line(c + Vector2(0, 4), c + Vector2(0, ch), cyan, 2.0)
-	draw_circle(c, 2.0, white)
-
-	# Artificial horizon from drone attitude
-	var euler := Basis(drone.orientation).get_euler(EulerOrder.EULER_ORDER_YXZ)
-	var horizon_len := minf(size.x, size.y) * 0.34
-	var roll := euler.z
-	var pitch_offset := rad_to_deg(euler.x) * 3.5
-	var horizon_dir := Vector2(cos(roll), sin(roll))
-	var normal := Vector2(-horizon_dir.y, horizon_dir.x)
-	var hc := c + normal * pitch_offset
-	draw_line(hc - horizon_dir * horizon_len, hc - horizon_dir * 44, orange, 1.5, true)
-	draw_line(hc + horizon_dir * 44, hc + horizon_dir * horizon_len, orange, 1.5, true)
-
-	if drone.strike != null:
-		_draw_targets(warn)
-	elif lessons != null and lessons.active:
-		var goal: Variant = lessons.marker()
-		if goal != null:
-			_draw_marker(goal, cyan)
-	elif drone.gate_index < drone.gates.size():
-		_draw_marker(drone.gates[drone.gate_index]["position"], cyan)
+	if not drone.crashed_state:  # after a crash the camera is outside
+		_draw_aim(c, cyan, orange, white, warn)
 
 	# Top-left: status and battery
 	var status := "CRASHED" if drone.crashed_state else ("ARMED" if drone.armed else "DISARMED")
@@ -119,16 +96,64 @@ func _draw() -> void:
 		_text(c + Vector2(0, minf(size.y, size.x) * drop), notice, 20, orange, HORIZONTAL_ALIGNMENT_CENTER)
 
 
+func _draw_aim(c: Vector2, cyan: Color, orange: Color, white: Color, warn: Color) -> void:
+	# Center crosshair
+	if drone.world != null and drone.world.goggles:
+		# The thermal camera has its own thin sight.
+		for d in [Vector2(1, 1), Vector2(1, -1), Vector2(-1, 1), Vector2(-1, -1)]:
+			draw_line(c + d * 5.0, c + d * 13.0, white, 1.5, true)
+	else:
+		var ch := 14.0
+		draw_line(c + Vector2(-ch, 0), c + Vector2(-4, 0), cyan, 2.0)
+		draw_line(c + Vector2(4, 0), c + Vector2(ch, 0), cyan, 2.0)
+		draw_line(c + Vector2(0, -ch), c + Vector2(0, -4), cyan, 2.0)
+		draw_line(c + Vector2(0, 4), c + Vector2(0, ch), cyan, 2.0)
+		draw_circle(c, 2.0, white)
+
+	# Artificial horizon from drone attitude
+	var euler := Basis(drone.orientation).get_euler(EulerOrder.EULER_ORDER_YXZ)
+	var horizon_len := minf(size.x, size.y) * 0.34
+	var roll := euler.z
+	var pitch_offset := rad_to_deg(euler.x) * 3.5
+	var horizon_dir := Vector2(cos(roll), sin(roll))
+	var normal := Vector2(-horizon_dir.y, horizon_dir.x)
+	var hc := c + normal * pitch_offset
+	draw_line(hc - horizon_dir * horizon_len, hc - horizon_dir * 44, orange, 1.5, true)
+	draw_line(hc + horizon_dir * 44, hc + horizon_dir * horizon_len, orange, 1.5, true)
+
+	if drone.strike != null:
+		_draw_targets(warn)
+	elif drone.guard != null and drone.guard.hull < 100.0:
+		_draw_hull(drone.guard.hull, warn)
+	elif lessons != null and lessons.active:
+		var goal: Variant = lessons.marker()
+		if goal != null:
+			_draw_marker(goal, cyan)
+	elif drone.gate_index < drone.gates.size():
+		_draw_marker(drone.gates[drone.gate_index]["position"], cyan)
+
+
 func _draw_bottom(margin: float, cyan: Color, white: Color, orange: Color) -> void:
 	# Left: throttle bar, speed, altitude
 	var bar_y := size.y - margin - 14
 	draw_rect(Rect2(margin, bar_y, 160, 10), Color(0.1, 0.15, 0.2, 0.6))
 	draw_rect(Rect2(margin, bar_y, 160 * drone.throttle_smooth, 10), cyan)
 	_text(Vector2(margin, bar_y - 26), "THR %3.0f%%   SPD %4.1f m/s   ALT %4.1f m" % [drone.throttle_smooth * 100.0, drone.velocity.length(), drone.position.y], 14, white)
+	if not drone.angle_mode and not drone.easy and drone.control != null:
+		# ACRO: both sticks, like the overlay in flight videos.
+		_draw_stick(Vector2(size.x * 0.5 - 46.0, size.y - margin - 34.0), drone.control.left_stick, white, cyan)
+		_draw_stick(Vector2(size.x * 0.5 + 46.0, size.y - margin - 34.0), drone.control.right_stick, white, cyan)
 	if drone.boost > 0.3:
 		_text(Vector2(margin, bar_y - 48), "BOOST", 16, orange)
 	# Right: link quality
-	_text(Vector2(size.x - margin, size.y - margin - 14), "RSSI 98%%   2.4G   %s" % ("WEBGL2" if OS.has_feature("web") else "NATIVE"), 14, cyan, HORIZONTAL_ALIGNMENT_RIGHT)
+	_text(Vector2(size.x - margin, size.y - margin - 14), "RSSI 98%   2.4G", 14, cyan, HORIZONTAL_ALIGNMENT_RIGHT)
+
+
+func _draw_stick(c: Vector2, at: Vector2, frame: Color, dot: Color) -> void:
+	const HALF := 32.0
+	draw_rect(Rect2(c - Vector2(HALF, HALF), Vector2(HALF, HALF) * 2.0), Color(0.03, 0.06, 0.09, 0.45))
+	draw_rect(Rect2(c - Vector2(HALF, HALF), Vector2(HALF, HALF) * 2.0), frame, false, 1.5)
+	draw_circle(c + Vector2(at.x, -at.y).clamp(-Vector2.ONE, Vector2.ONE) * (HALF - 5.0), 5.0, dot, true, -1.0, true)
 
 
 func _draw_lap(margin: float, orange: Color, white: Color, cyan: Color) -> void:
@@ -148,6 +173,13 @@ func _text(pos: Vector2, text: String, font_size: int, color: Color, align: Hori
 		pos.x -= width * 0.5
 	draw_string_outline(_font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, 6, Color(0.03, 0.06, 0.09, 0.85))
 	draw_string(_font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, color)
+
+
+func _draw_hull(hull: float, color: Color) -> void:
+	var hull_color := Color(0.25, 0.98, 0.88, 0.92) if hull > 40.0 else color
+	_text(Vector2(margins.x + 22, 104), "HULL", 16, hull_color)
+	draw_rect(Rect2(margins.x + 72, 92, 110, 12), Color(0.03, 0.06, 0.09, 0.7))
+	draw_rect(Rect2(margins.x + 72, 92, 110.0 * hull / 100.0, 12), hull_color)
 
 
 ## Marks every target: type, distance and whether it is shooting. The closest one gets
@@ -195,12 +227,7 @@ func _draw_targets(color: Color) -> void:
 		if firing and fmod(Time.get_ticks_msec() / 1000.0, 0.3) < 0.18:
 			_text(top + Vector2(0, -17), "FIRING", 12, color, HORIZONTAL_ALIGNMENT_CENTER)
 
-	# Hull of the current drone, and incoming missiles.
-	var hull := drone.strike.hull
-	var hull_color := Color(0.25, 0.98, 0.88, 0.92) if hull > 40.0 else color
-	_text(Vector2(margins.x + 22, 104), "HULL", 16, hull_color)
-	draw_rect(Rect2(margins.x + 72, 92, 110, 12), Color(0.03, 0.06, 0.09, 0.7))
-	draw_rect(Rect2(margins.x + 72, 92, 110.0 * hull / 100.0, 12), hull_color)
+	_draw_hull(drone.strike.hull, color)
 	for m in drone.strike.missiles:
 		_draw_marker(m["node"].position, Color(1.0, 0.55, 0.15))
 		if fmod(Time.get_ticks_msec() / 1000.0, 0.4) < 0.25:

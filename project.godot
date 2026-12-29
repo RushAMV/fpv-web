@@ -1,20 +1,16 @@
 ; Engine configuration file.
-; Rushwing, Godot 4.8 — WebGL2 / Compatibility renderer, single-threaded web export.
+; Rushwing, Godot 4.8 — Compatibility renderer.
 
 config_version=5
 
 [application]
 
 config/name="Rushwing"
-config/description="FPV drone game: race, explore and dive (desktop, mobile and web)."
+config/description="FPV drone game: race, explore and dive (desktop and mobile)."
 config/icon="res://icon.svg"
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.8", "GL Compatibility")
 config/quit_on_go_back=false
-
-[audio]
-
-general/default_playback_type.web=0
 
 [display]
 
@@ -30,10 +26,16 @@ window/stretch/aspect="expand"
 common/physics_ticks_per_second=120.0
 common/physics_interpolation=false
 
+[shader_globals]
+
+thermal={
+"type": "float",
+"value": 0.0
+}
+
 [rendering]
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
-renderer/rendering_method.web="gl_compatibility"
 textures/vram_compression/import_etc2_astc=true
 environment/defaults/default_clear_color=Color(0.34, 0.56, 0.86, 1)

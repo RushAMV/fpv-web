@@ -19,11 +19,16 @@ var _at: Vector3
 var _turn: Basis
 var _bites: Array[Vector4] = []  # collapsed parts: centre and radius
 var _materials := {}
+var _pieces: Array[Array] = []  # kit, centre, size, colour, basis, solid
+var _ground := Callable()  # height of the land around the block
+var _top: float = 0.0
+var _shaded: bool = false
+var home := {}  # where the rooms and doors of the last block are, for its people
 
 
-func _init(materials: Dictionary, seed_value: int) -> void:
+func _init(materials: Dictionary, ground: Callable) -> void:
 	_materials = materials
-	_rng.seed = seed_value
+	_ground = ground
 
 
 ## Footprint of a block on the ground.
@@ -32,12 +37,15 @@ static func footprint(spec: Dictionary) -> Rect2:
 	return Rect2(spec["at"], Vector2(WIDTH, long) if spec.get("turned", false) else Vector2(long, WIDTH))
 
 
-## spec: at (corner), turned (long side along z), bays, floors, stilts, bites.
+## spec: at (corner), y, turned (long side along z), bays, floors, stilts, bites, and
+## shaded where no baked light darkens the rooms.
 func build(parent: Node3D, spec: Dictionary) -> void:
 	for name: String in _materials:
 		_kits[name] = MeshKit.new()
 	var corner: Vector2 = spec["at"]
-	_at = Vector3(corner.x, 0.0, corner.y)
+	_rng.seed = hash(corner)
+	_pieces.clear()
+	_at = Vector3(corner.x, spec.get("y", 0.0), corner.y)
 	_turn = Basis.IDENTITY
 	if spec.get("turned", false):  # local x runs along world z
 		_turn = Basis(Vector3.UP, -PI * 0.5)
@@ -45,6 +53,9 @@ func build(parent: Node3D, spec: Dictionary) -> void:
 	var bays: int = spec["bays"]
 	var floors: int = spec["floors"]
 	var stilts: bool = spec.get("stilts", false)
+	_top = floors * STOREY
+	_shaded = spec.get("shaded", false)
+	home = {"at": _at, "turn": _turn, "bays": bays, "floors": floors, "stilts": stilts, "doors": []}
 	_bites.clear()
 	for b: Vector4 in spec.get("bites", []):
 		_bites.append(b)
@@ -61,13 +72,14 @@ func build(parent: Node3D, spec: Dictionary) -> void:
 				if f == 0 and stilts and (i + side) % 5 != 0:
 					continue
 				_facade(i, side, y, f, floors)
-				_corridor_wall(i, side, y)
+				home["doors"].append([f, i, side, _corridor_wall(i, side, y)])
 			_litter(i, y, f == 0 and stilts)
 		for end in 2:
 			_end_wall(end, bays, y, f == 0 and stilts)
 	_roof(bays, floors * STOREY)
+	_drop_unsupported()
 	for b in _bites:
-		_rubble_heap(Vector3(b.x, 0.0, b.z), b.w)
+		_rubble_heap(Vector2(b.x, b.z), b.w, bays * BAY)
 	for name: String in _kits:
 		_kits[name].commit(parent, _materials[name], name != "glass")
 	_kits.clear()
@@ -78,8 +90,97 @@ func _put(kit: String, center: Vector3, size: Vector3, solid := true, tilt := Ba
 		if center.distance_to(Vector3(b.x, b.y, b.z)) < b.w * _rng.randf_range(0.86, 1.06):
 			return false
 	var v := _rng.randf_range(0.90, 1.05) * tone
-	_kits[kit].box(_at + _turn * center, size, Color(v, v, v, 1.0), _turn * tilt, solid)
+	var shade := 1.0
+	if _shaded and center.y < _top - SLAB:
+		shade = lerpf(1.0, 0.34, clampf((minf(center.z, WIDTH - center.z) - 0.4) / 2.2, 0.0, 1.0))
+	_pieces.append([kit, center, size, Color(v, v, v, shade), tilt, solid])
 	return true
+
+
+## Keeps only what is joined to the ground through its neighbours, then builds it.
+func _drop_unsupported() -> void:
+	var count := _pieces.size()
+	var half: Array[Vector3] = []
+	var tilted: Array[bool] = []
+	var cells := {}
+	var held := PackedByteArray()
+	held.resize(count)
+	var queue: Array[int] = []
+	for i in count:
+		var p := _pieces[i]
+		var b: Basis = p[4]
+		var s: Vector3 = p[2] * 0.5
+		var h := ((b.x * s.x).abs() + (b.y * s.y).abs() + (b.z * s.z).abs()) + Vector3.ONE * 0.025
+		half.append(h)
+		tilted.append(b != Basis.IDENTITY)
+		if p[1].y - h.y < 0.1:
+			held[i] = 1
+			queue.append(i)
+			continue
+		for cell in _cells(p[1], h):
+			if not cells.has(cell):
+				cells[cell] = []
+			cells[cell].append(i)
+	while not queue.is_empty():
+		var i: int = queue.pop_back()
+		var at: Vector3 = _pieces[i][1]
+		for cell in _cells(at, half[i]):
+			if not cells.has(cell):
+				continue
+			var rest: Array = []
+			for j: int in cells[cell]:
+				if held[j]:
+					continue
+				var gap: Vector3 = (_pieces[j][1] - at).abs() - half[i] - half[j]
+				if maxf(gap.x, maxf(gap.y, gap.z)) < 0.0 and (not (tilted[i] or tilted[j]) or _touch(_pieces[i], _pieces[j])):
+					held[j] = 1
+					queue.append(j)
+				else:
+					rest.append(j)
+			cells[cell] = rest
+	for i in count:
+		if held[i]:
+			_build_piece(_pieces[i])
+
+
+func _cells(at: Vector3, half: Vector3) -> Array[Vector3i]:
+	var list: Array[Vector3i] = []
+	var a := Vector3i(((at - half) / 2.0).floor())
+	var b := Vector3i(((at + half) / 2.0).floor())
+	for x in range(a.x, b.x + 1):
+		for y in range(a.y, b.y + 1):
+			for z in range(a.z, b.z + 1):
+				list.append(Vector3i(x, y, z))
+	return list
+
+
+## Do two turned boxes meet? Looks for a direction that separates them.
+func _touch(p: Array, q: Array) -> bool:
+	var a: Basis = p[4]
+	var b: Basis = q[4]
+	var s: Vector3 = p[2] * 0.5 + Vector3.ONE * 0.025
+	var t: Vector3 = q[2] * 0.5 + Vector3.ONE * 0.025
+	var d: Vector3 = q[1] - p[1]
+	var axes: Array[Vector3] = [a.x, a.y, a.z, b.x, b.y, b.z]
+	for i in 3:
+		for j in 3:
+			axes.append(a[i].cross(b[j]))
+	for n in axes:
+		if n.length_squared() < 0.0001:
+			continue
+		var reach := absf(n.dot(a.x)) * s.x + absf(n.dot(a.y)) * s.y + absf(n.dot(a.z)) * s.z + absf(n.dot(b.x)) * t.x + absf(n.dot(b.y)) * t.y + absf(n.dot(b.z)) * t.z
+		if absf(n.dot(d)) > reach:
+			return false
+	return true
+
+
+func _build_piece(p: Array) -> void:
+	if p[0] == "":  # collider only
+		var shape := BoxShape3D.new()
+		shape.size = p[2]
+		_kits["wood"]._add_shape(shape, Transform3D(_turn, _at + _turn * p[1]))
+	else:
+		_kits[p[0]].box(_at + _turn * p[1], p[2], p[3], _turn * p[4], p[5])
 
 
 func _storey_slab(bays: int, top: float, is_roof: bool, stairs: int) -> void:
@@ -112,7 +213,9 @@ func _bars(at: Vector3, depth: float) -> void:
 		var s := -1.0 if i % 2 == 0 else 1.0
 		var length := _rng.randf_range(0.7, 1.9)
 		var tilt := Basis(Vector3.BACK, s * _rng.randf_range(0.0, 0.7)) * Basis(Vector3.UP, _rng.randf_range(-0.2, 0.2))
-		_kits["rust"].box(_at + _turn * Vector3(at.x + s * (BAY * 0.5 - length * 0.45), at.y - _rng.randf_range(0.0, 0.35), z), Vector3(length, 0.03, 0.03), Color(0.62, 0.5, 0.44), _turn * tilt, false)
+		# Set in the edge of the slab next door.
+		var root := Vector3(at.x + s * (BAY * 0.5 + 0.1), at.y + 0.02, z)
+		_pieces.append(["rust", root - tilt * Vector3(s * length * 0.5, 0.0, 0.0), Vector3(length, 0.03, 0.03), Color(0.62, 0.5, 0.44), tilt, false])
 
 
 ## Cross walls between rooms, columns at the facade.
@@ -140,9 +243,10 @@ func _partition(i: int, bays: int, y: float, open_floor: bool) -> void:
 			_put("plaster", Vector3(x, y + h - 0.2, z0 + a + gap * 0.5), Vector3(0.16, 0.4, gap))
 
 
-func _corridor_wall(i: int, side: int, y: float) -> void:
+## Returns where along the block one can walk through.
+func _corridor_wall(i: int, side: int, y: float) -> float:
 	if _rng.randf() < 0.16:
-		return
+		return (i + 0.5) * BAY
 	var z := ROOM if side == 0 else ROOM + HALLWAY
 	var x := i * BAY
 	var h := STOREY - SLAB
@@ -156,6 +260,7 @@ func _corridor_wall(i: int, side: int, y: float) -> void:
 	if door < 1.5 and _rng.randf() < 0.3:  # a door still hangs, half open
 		var swing := Basis(Vector3.UP, _rng.randf_range(0.9, 1.6))
 		_put("wood", Vector3(x + a, y + 1.12, z) + swing * Vector3(0.5, 0.0, 0.0), Vector3(1.0, 2.2, 0.05), true, swing)
+	return x + a + door * 0.5
 
 
 func _facade(i: int, side: int, y: float, f: int, floors: int) -> void:
@@ -235,9 +340,7 @@ func _block(center: Vector3, size: Vector3) -> void:
 	for b in _bites:
 		if center.distance_to(Vector3(b.x, b.y, b.z)) < b.w:
 			return
-	var shape := BoxShape3D.new()
-	shape.size = size
-	_kits["wood"]._add_shape(shape, Transform3D(_turn, _at + _turn * center))
+	_pieces.append(["", center, size, Color.WHITE, Basis.IDENTITY, true])
 
 
 func _balcony(x: float, y: float, z: float, out: float) -> void:
@@ -328,19 +431,78 @@ func _roof(bays: int, top: float) -> void:
 			_put("rust", p + Vector3.UP * (0.6 + k * 0.28), Vector3(1.1 - k * 0.16, 0.025, 0.025), false)
 
 
-## What fell out of the building, piled up under the hole.
-func _rubble_heap(at: Vector3, radius: float) -> void:
-	var saved := _bites
-	_bites = []
-	for i in int(radius * 26.0):
-		var a := _rng.randf() * TAU
-		var d := radius * 1.15 * sqrt(_rng.randf())
-		var lift := maxf(0.0, 1.0 - d / (radius * 1.15)) * radius * 0.36
-		var big := i % 6 == 0
-		var size := Vector3(_rng.randf_range(0.8, 2.2), _rng.randf_range(0.16, 0.3), _rng.randf_range(0.6, 1.6)) if big else Vector3.ONE * _rng.randf_range(0.12, 0.55)
-		var tilt := Basis.from_euler(Vector3(_rng.randf_range(-0.6, 0.6), _rng.randf() * TAU, _rng.randf_range(-0.6, 0.6)))
-		_put(["cast", "brick", "plaster"][i % 3], at + Vector3(cos(a) * d, lift * _rng.randf_range(0.4, 1.0) + 0.05, sin(a) * d), size, big, tilt, 0.85)
-	for i in int(radius * 4.0):
-		var a := _rng.randf() * TAU
-		_put("rust", at + Vector3(cos(a), 0.0, sin(a)) * _rng.randf() * radius + Vector3.UP * _rng.randf_range(0.3, 1.4), Vector3(0.035, 0.035, _rng.randf_range(1.0, 2.6)), false, Basis.from_euler(Vector3(_rng.randf_range(-0.9, 0.9), _rng.randf() * TAU, 0.0)))
-	_bites = saved
+## What fell out of the building: a mound of fines with slabs and blocks bedded in it.
+## Every piece is lowered until it rests on the ground or on what fell before it.
+func _rubble_heap(at: Vector2, radius: float, length: float) -> void:
+	var step := 0.4
+	var reach := radius * 1.3
+	var n := ceili(reach * 2.0 / step) + 1
+	var corner := at - Vector2.ONE * (n - 1) * step * 0.5
+	var land := PackedFloat32Array()
+	var pile := PackedFloat32Array()
+	var points := PackedVector3Array()
+	var bumps := FastNoiseLite.new()
+	bumps.seed = _rng.randi()
+	bumps.frequency = 0.35
+	for j in n:
+		for i in n:
+			var p := corner + Vector2(i, j) * step
+			var g := 0.0
+			if p.x < 0.0 or p.y < 0.0 or p.x > length or p.y > WIDTH:
+				var w := _at + _turn * Vector3(p.x, 0.0, p.y)
+				g = _ground.call(w.x, w.z) - _at.y
+			var d := p.distance_to(at) / (radius * 1.1)
+			var lump := bumps.get_noise_2d(p.x, p.y)
+			var h := g + radius * 0.17 * (pow(maxf(1.0 - d + lump * 0.25, 0.0), 1.3)) + lump * 0.10 - 0.09
+			land.append(g)
+			pile.append(maxf(h, g))
+			points.append(_at + _turn * Vector3(p.x, h, p.y))
+	_kits["plaster"].sheet(points, land, n, _at.y, Color(0.66, 0.63, 0.59))
+
+	var height := func(p: Vector2) -> float:
+		var q := ((p - corner) / step).clamp(Vector2.ZERO, Vector2.ONE * (n - 1.001))
+		var i := int(q.x)
+		var j := int(q.y)
+		var a := lerpf(pile[j * n + i], pile[j * n + i + 1], q.x - i)
+		return lerpf(a, lerpf(pile[(j + 1) * n + i], pile[(j + 1) * n + i + 1], q.x - i), q.y - j)
+	var kinds := ["cast", "brick", "plaster"]
+	for i in int(radius * 4.5):  # slabs lie along the slope
+		var p := at + Vector2.from_angle(_rng.randf() * TAU) * radius * 1.05 * sqrt(_rng.randf())
+		var size := Vector3(_rng.randf_range(0.8, 2.2), _rng.randf_range(0.16, 0.3), _rng.randf_range(0.6, 1.6))
+		var up := Vector3(height.call(p - Vector2(0.6, 0)) - height.call(p + Vector2(0.6, 0)), 1.2, height.call(p - Vector2(0, 0.6)) - height.call(p + Vector2(0, 0.6))).normalized()
+		var tilt := Basis(Quaternion(Vector3.UP, up)) * Basis.from_euler(Vector3(_rng.randf_range(-0.12, 0.12), _rng.randf() * TAU, _rng.randf_range(-0.12, 0.12)))
+		var total := 0.0
+		var lowest := INF
+		var under: Array[Vector3] = []
+		for u: float in [-0.5, 0.0, 0.5]:
+			for v: float in [-0.5, 0.0, 0.5]:
+				var o := tilt * (Vector3(u, -0.5, v) * size)
+				var gap: float = height.call(p + Vector2(o.x, o.z)) - o.y
+				total += gap / 9.0
+				lowest = minf(lowest, gap)
+				under.append(o)
+		var y := minf(total, lowest + 0.07)
+		_fallen(kinds[i % 3] if i % 3 != 1 else "cast", Vector3(p.x, y, p.y), size, tilt, true)
+		for j in n:
+			for k in n:
+				var q := corner + Vector2(k, j) * step - p
+				var local := tilt.inverse() * Vector3(q.x, 0.0, q.y)
+				if absf(local.x) < size.x * 0.5 and absf(local.z) < size.z * 0.5:
+					pile[j * n + k] = maxf(pile[j * n + k], y + size.y * 0.5 - (up.x * q.x + up.z * q.y) / up.y)
+	for i in int(radius * 24.0):  # broken blocks, a third of each buried
+		var p := at + Vector2.from_angle(_rng.randf() * TAU) * radius * 1.15 * sqrt(_rng.randf())
+		var s := _rng.randf_range(0.12, 0.55)
+		var size := Vector3(s, s * _rng.randf_range(0.55, 1.0), s * _rng.randf_range(0.7, 1.2))
+		var tilt := Basis.from_euler(Vector3(_rng.randf_range(-0.45, 0.45), _rng.randf() * TAU, _rng.randf_range(-0.45, 0.45)))
+		_fallen(kinds[i % 3], Vector3(p.x, height.call(p) + size.y * 0.16, p.y), size, tilt, false)
+	for i in int(radius * 3.0):  # bent bars sticking out
+		var p := at + Vector2.from_angle(_rng.randf() * TAU) * radius * 0.85 * sqrt(_rng.randf())
+		var long := _rng.randf_range(0.8, 2.0)
+		var tilt := Basis(Vector3.UP, _rng.randf() * TAU) * Basis(Vector3.RIGHT, _rng.randf_range(0.3, 1.1))
+		var out := tilt * Vector3.FORWARD * long * 0.5
+		_fallen("rust", Vector3(p.x, height.call(p) - 0.15, p.y) + out, Vector3(0.035, 0.035, long), tilt, false)
+
+
+func _fallen(kit: String, at: Vector3, size: Vector3, tilt: Basis, solid: bool) -> void:
+	var v := _rng.randf_range(0.76, 0.9)
+	_build_piece([kit, at, size, Color(v, v, v), tilt, solid])

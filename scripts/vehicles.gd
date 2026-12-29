@@ -15,7 +15,7 @@ const CANVAS := Color(0.30, 0.29, 0.20)
 static var _camo: ShaderMaterial
 static var _sand: ShaderMaterial
 static var _grey: ShaderMaterial
-static var _plain: StandardMaterial3D
+static var _plain: ShaderMaterial
 
 
 static func paint(tex: String, tint: Color) -> ShaderMaterial:
@@ -33,16 +33,25 @@ static func paint(tex: String, tint: Color) -> ShaderMaterial:
 	return mat
 
 
+## Vertex colours only; heat is how bright it looks to a thermal camera.
+static func plain(heat: float) -> ShaderMaterial:
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://shaders/plain.gdshader")
+	mat.set_shader_parameter("heat", heat)
+	return mat
+
+
 static func _materials() -> void:
 	if _camo != null:
 		return
 	_camo = paint("camo", Color(1.0, 1.0, 1.0))
 	_sand = paint("camo", Color(1.0, 0.86, 0.72))
 	_grey = paint("concrete", Color(0.80, 0.80, 0.78))
-	_plain = StandardMaterial3D.new()
-	_plain.vertex_color_use_as_albedo = true
-	_plain.roughness = 0.45
-	_plain.metallic = 0.2
+	for mat in [_camo, _sand]:
+		mat.set_shader_parameter("heat", 0.80)
+	_plain = plain(0.66)
+	_plain.set_shader_parameter("roughness", 0.45)
+	_plain.set_shader_parameter("metal", 0.2)
 
 
 ## Builds a target under node and returns its data (see strike.gd for how it is used).

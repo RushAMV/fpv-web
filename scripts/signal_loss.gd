@@ -9,6 +9,7 @@ const BACK := 0.95
 
 var is_dead: bool = false
 var _time: float = 99.0
+var _soft: bool = false  # torn bands instead of a dead feed
 var _linked: float = 0.0
 var _rect: ColorRect
 var _mat: ShaderMaterial
@@ -37,9 +38,17 @@ func _ready() -> void:
 
 
 func lose() -> void:
+	_soft = false
 	_time = 0.0
 	_linked = 0.0
 	_sound.play()
+	_update()
+
+
+## A plain crash: no blast, the picture only breaks up for a moment.
+func glitch() -> void:
+	lose()
+	_soft = true
 	_update()
 
 
@@ -71,6 +80,14 @@ func _update() -> void:
 	_mat.set_shader_parameter("flash", smoothstep(FLASH * 1.7, 0.0, _time - FLASH * 0.4))
 	_mat.set_shader_parameter("amount", 0.0 if _time < 0.03 else 1.0 - smoothstep(DEAD, BACK, _time))
 	_mat.set_shader_parameter("beat", floorf(_time * 22.0) + 3.0)
+	if _soft:
+		# Some torn bands while the drone tumbles, one burst of static at the cut.
+		var burst := smoothstep(0.34, 0.42, _time) * (1.0 - smoothstep(0.52, 0.72, _time))
+		var torn := 0.30 if _time < 0.42 else 0.0
+		is_dead = false
+		_rect.visible = _time < 0.72
+		_mat.set_shader_parameter("flash", 0.0)
+		_mat.set_shader_parameter("amount", maxf(torn, burst))
 	queue_redraw()
 
 
@@ -78,7 +95,7 @@ func _draw() -> void:
 	if _linked > 0.0:
 		if _linked > 0.35 or fmod(_linked, 0.12) > 0.06:
 			_label("CAM CONNECTED", Color(0.22, 0.92, 0.48))
-	elif _time > FLASH and _time < 1.7 and fmod(_time, 0.5) < 0.42:
+	elif not _soft and _time > FLASH and _time < 1.7 and fmod(_time, 0.5) < 0.42:
 		_label("CAM DISCONNECTED", Color(0.86, 0.10, 0.10))
 
 

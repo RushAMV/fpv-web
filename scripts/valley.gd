@@ -8,6 +8,17 @@ const LAKE := Vector2(-30.0, -90.0)
 const LAKE_SIZE := Vector2(120.0, 80.0)
 const ISLAND := Vector2(-55.0, -100.0)
 const VILLAGE := Vector2(-135.0, 72.0)
+const TOWN := Vector2(-215.0, 165.0)  # abandoned housing estate
+const TOWN_HEIGHT := 6.0
+const TOWN_BLOCKS: Array[Dictionary] = [
+	{"at": Vector2(-50.0, -42.0), "bays": 8, "floors": 4, "bites": [Vector4(36.0, 13.0, 12.5, 6.5)]},
+	{"at": Vector2(8.0, -44.0), "bays": 8, "floors": 3, "stilts": true, "bites": [Vector4(0.0, 10.0, 12.5, 6.0)]},
+	{"at": Vector2(-52.0, -18.0), "turned": true, "bays": 8, "floors": 3, "bites": [Vector4(18.0, 10.0, 0.0, 6.0)]},
+	{"at": Vector2(38.0, -20.0), "turned": true, "bays": 8, "floors": 5, "bites": [Vector4(36.0, 16.0, 12.5, 7.5)]},
+	{"at": Vector2(-44.0, 30.0), "bays": 8, "floors": 3, "bites": [Vector4(36.0, 9.0, 0.0, 6.5)]},
+	{"at": Vector2(4.0, 28.0), "bays": 9, "floors": 4, "stilts": true, "bites": [Vector4(20.0, 13.0, 0.0, 6.0)]},
+	{"at": Vector2(-22.0, -14.0), "bays": 6, "floors": 2, "bites": [Vector4(27.0, 6.0, 12.5, 5.0)]},
+]
 const PLANT := Vector2(165.0, -165.0)
 const PLANT_HALL := [150.0, -190.0, 4, 6, 4]
 const VIADUCT_Z := 150.0
@@ -18,12 +29,20 @@ var _grid_w: int = 0
 var _rotors: Array[Node3D] = []
 var _tuft: ArrayMesh
 var _cells := {}
+var _blocks: Array[Dictionary] = []
 
 
 func _init() -> void:
 	super()
 	town = false
 	_footprints.clear()
+	for spec in TOWN_BLOCKS:
+		var block := spec.duplicate()
+		block["at"] += TOWN
+		block["y"] = TOWN_HEIGHT
+		block["shaded"] = true
+		_blocks.append(block)
+		_footprints.append(FpvBlocks.footprint(block))
 	free_roam = true
 	spawn_position = Vector3(-45.0, 0.0, 34.0)
 	spawn_yaw = 0.0
@@ -97,6 +116,7 @@ func _shape(x: float, z: float) -> float:
 	h = lerpf(h, minf(h, 1.6), smoothstep(45.0, 22.0, meadow))
 	h = lerpf(h, 5.0, smoothstep(100.0, 66.0, p.distance_to(VILLAGE)))
 	h = lerpf(h, 0.0, smoothstep(75.0, 48.0, p.distance_to(PLANT)))
+	h = lerpf(h, TOWN_HEIGHT, smoothstep(96.0, 72.0, p.distance_to(TOWN)))
 	return h
 
 
@@ -110,7 +130,12 @@ func _paved(x: float, z: float) -> float:
 	var way := [Vector2(-45, 34), Vector2(-75, 70), Vector2(-200, 74), Vector2(-250, 110)]
 	for i in 3:
 		road = minf(road, p.distance_to(Geometry2D.get_closest_point_to_segment(p, way[i], way[i + 1])))
-	return maxf(smoothstep(4.2, 2.8, road), smoothstep(9.0, 7.0, p.distance_to(way[0])))
+	road = minf(road, p.distance_to(Geometry2D.get_closest_point_to_segment(p, Vector2(-203, 76), TOWN + Vector2(-4, 10))))
+	var courts := 0.0
+	if p.distance_to(TOWN) < 90.0:
+		for r in _footprints:
+			courts = maxf(courts, smoothstep(6.5, 3.0, p.distance_to(p.clamp(r.position, r.end))))
+	return maxf(courts, maxf(smoothstep(4.2, 2.8, road), smoothstep(9.0, 7.0, p.distance_to(way[0]))))
 
 
 func _build_ground() -> void:
@@ -126,6 +151,11 @@ func _ground_color(x: float, z: float, h: float, detailed: bool) -> Color:
 	if h < 0.9:  # beach
 		color.g = 1.0
 	return color
+
+
+## No baked light here, so rooms are simply taken to be half dark.
+func people_light(_p: Vector3) -> float:
+	return 0.6
 
 
 func set_low_quality(enabled: bool) -> void:
@@ -185,6 +215,7 @@ func _build_course() -> void:
 	gates.clear()
 	_make_kits()
 	_village()
+	_housing(_blocks)
 	_viaduct()
 	_rock_arches()
 	_island_tower()
@@ -210,6 +241,13 @@ func _village() -> void:
 			var at := Vector2(-192.0 + i * 15.5 + _rng.randf_range(-1.5, 1.5), 72.5 + side * _rng.randf_range(12.0, 15.0))
 			_house(Vector3(at.x, ground_height(at.x, at.y), at.y), (0.0 if side < 0.0 else PI) + _rng.randf_range(-0.08, 0.08))
 	_church(Vector3(-130.0, ground_height(-130.0, 92.0), 92.0))
+	# Back rows, staggered behind the houses on the street.
+	for i in 6:
+		for side: float in [-1.0, 1.0]:
+			var at := Vector2(-176.0 + i * 16.0 + _rng.randf_range(-2.0, 2.0), 72.5 + side * _rng.randf_range(33.0, 37.0))
+			if side > 0.0 and absf(at.x + 130.0) < 15.0:
+				continue  # behind the church
+			_house(Vector3(at.x, ground_height(at.x, at.y), at.y), (0.0 if side < 0.0 else PI) + _rng.randf_range(-0.2, 0.2))
 
 
 func _house(at: Vector3, yaw: float) -> void:
@@ -440,7 +478,7 @@ func _balloons() -> void:
 # --- Plants -------------------------------------------------------------------
 
 func _forest() -> void:
-	var bark := _surface("dirt", 1.2, {"use_uv": true, "tint": Color(0.62, 0.52, 0.45), "moss": 0.4})
+	var bark := _surface("dirt", 1.2, {"use_uv": true, "heat": 0.80, "tint": Color(0.62, 0.52, 0.45), "moss": 0.4})
 	var trees := [
 		_tree_mesh(7.5, 2.7, 6, 30, bark, _foliage_material("leaves", 0.10)),
 		_tree_mesh(10.5, 3.3, 7, 30, bark, _foliage_material("leaves_b", 0.12)),

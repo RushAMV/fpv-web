@@ -100,6 +100,7 @@ var control: FlightInput
 var world: FpvWorld
 var camera: Camera3D
 var strike: FpvStrike  # set while kamikaze mode is on
+var guard: FpvStrike  # the same, but always set: soldiers shoot in every mode
 var impact_velocity: Vector3 = Vector3.ZERO
 var _prev_pos: Vector3 = Vector3.ZERO
 var _rate_error: Vector3 = Vector3.ZERO
@@ -232,6 +233,7 @@ func _physics_process(delta: float) -> void:
 	var stick := Vector3.ZERO  # pitch, yaw, roll
 	var thr := 0.0
 	if control != null:
+		control.hover = _hover_power()
 		control.poll(delta, angle_mode, easy)
 		if armed and battery > 0.0:
 			stick = Vector3(control.pitch, control.yaw, control.roll)
@@ -391,6 +393,12 @@ func _accelerate(stick: Vector3, delta: float) -> void:
 		var heading := Basis(Vector3.UP, Basis(orientation).get_euler().y)
 		accel += heading * Vector3(stick.z, 0.0, stick.x) * BOOST_PUSH * boost
 	velocity += accel * delta
+
+
+## Throttle at which a level drone neither climbs nor sinks.
+func _hover_power() -> float:
+	var full := MAX_THRUST * motor_power * maxf(air_density / SEA_LEVEL_DENSITY, 0.05)
+	return clampf((sqrt(EARTH_GRAVITY * gravity_scale / full) - IDLE_ROTOR) / (1.0 - IDLE_ROTOR), 0.05, 0.95)
 
 
 ## Throttle that holds the current height, or climbs/descends on request.

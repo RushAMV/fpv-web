@@ -15,6 +15,7 @@ const FUEL_BLAST := 11.0  # burning fuel takes neighbours with it
 const HIT_SPEED := 2.2  # the wires in front set it off at a touch
 const BLIND := 0.55  # seconds without a picture before the blast is shown
 const DRONE_BONUS := 50
+const EXPOSURE := 0.045  # seconds of flight that a bullet smears over
 
 const GUN_RANGE := 75.0
 const MISSILE_RANGE := 140.0
@@ -23,6 +24,10 @@ const MISSILE_TURN := 1.25  # radians per second; a hard turn or cover shakes it
 const MISSILE_LIFE := 7.0
 const CALM_START := 2.5  # seconds before anyone shoots at a new drone
 const MAX_SHOOTERS := 3  # only the closest few fire at once
+const RIFLE_SPEED := 95.0
+const RIFLE_DAMAGE := 8.0
+const RIFLE_DAMAGE_CALM := 4.5  # outside of missions
+const PATCH_UP := 7.0  # hull points per second that come back outside of missions
 
 var drone: FpvDrone
 var world: FpvWorld
@@ -41,6 +46,10 @@ var _run: int = 0
 var _shots: Array[Dictionary] = []
 var _tracers: MultiMesh
 var _air_time: float = 0.0
+var _round: int = 0
+var _nobody: Array[RID] = []
+var _rifles: Array[AudioStreamPlayer3D] = []
+var _since_hit: float = 0.0
 var _hit_sound: AudioStreamPlayer
 var _lock_sound: AudioStreamPlayer
 var _burnt: ShaderMaterial
@@ -56,7 +65,15 @@ var _pending_in: float = 0.0
 func _ready() -> void:
 	_rng.randomize()
 	_burnt = FpvVehicles.paint("concrete", Color(0.07, 0.065, 0.06))
+	_burnt.set_shader_parameter("heat", 1.0)
 	_build_tracers()
+	for i in 5:
+		var rifle := AudioStreamPlayer3D.new()
+		rifle.stream = load("res://assets/gun.wav")
+		rifle.unit_size = 11.0
+		rifle.max_distance = 220.0
+		add_child(rifle)
+		_rifles.append(rifle)
 	_hit_sound = _player("hit")
 	_lock_sound = _player("lock")
 	_boom = _player("explosion")
@@ -76,17 +93,22 @@ func _player(sound: String) -> AudioStreamPlayer:
 
 
 func _build_tracers() -> void:
-	var box := BoxMesh.new()
-	box.size = Vector3(0.08, 0.08, 1.9)
-	var glow := StandardMaterial3D.new()
-	glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	glow.albedo_color = Color(1.0, 0.72, 0.32)
-	glow.emission_enabled = true
-	glow.emission = Color(1.0, 0.6, 0.2)
-	box.material = glow
+	# Two crossed uses of one mesh: a ribbon turned to the camera by the shader, and a glow.
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array([Vector3(-1, 0, 0), Vector3(1, 0, 0), Vector3(1, 0, 1), Vector3(-1, 0, 1), Vector3(-1, -1, 0), Vector3(1, -1, 0), Vector3(1, 1, 0), Vector3(-1, 1, 0)])
+	arrays[Mesh.ARRAY_TEX_UV] = PackedVector2Array([Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1), Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)])
+	arrays[Mesh.ARRAY_TEX_UV2] = PackedVector2Array([Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.RIGHT, Vector2.RIGHT, Vector2.RIGHT, Vector2.RIGHT])
+	arrays[Mesh.ARRAY_INDEX] = PackedInt32Array([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7])
+	var streak := ArrayMesh.new()
+	streak.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var glow := ShaderMaterial.new()
+	glow.shader = load("res://shaders/tracer.gdshader")
+	streak.surface_set_material(0, glow)
 	_tracers = MultiMesh.new()
 	_tracers.transform_format = MultiMesh.TRANSFORM_3D
-	_tracers.mesh = box
+	_tracers.use_colors = true
+	_tracers.mesh = streak
 	_tracers.instance_count = 128
 	_tracers.visible_instance_count = 0
 	var node := MultiMeshInstance3D.new()
@@ -224,7 +246,10 @@ func _process(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if not active or drone == null or drone.paused:
+	if drone == null or drone.paused:
+		return
+	if not active:
+		_guard(delta)
 		return
 	for t in targets:
 		if t["alive"] and t["spinner"] != null:
@@ -242,6 +267,47 @@ func _physics_process(delta: float) -> void:
 
 
 # --- Enemy fire ---------------------------------------------------------------
+
+## Outside of missions only soldiers shoot, and the hull recovers when they stop.
+func _guard(delta: float) -> void:
+	if drone.crashed_state or not drone.armed:
+		if not _shots.is_empty():
+			_clear_shots()
+		_air_time = 0.0
+		return
+	if drone.flight_time < delta * 1.5 or _air_time == 0.0 and hull <= 0.0:  # a fresh drone
+		hull = 100.0
+		_air_time = 0.0
+	_air_time += delta
+	_since_hit += delta
+	if _since_hit > 3.0:
+		hull = minf(100.0, hull + PATCH_UP * delta)
+	_move_shots(delta)
+
+
+func can_be_shot() -> bool:
+	return drone != null and drone.armed and not drone.crashed_state and not drone.paused and _air_time > CALM_START
+
+
+## Where to aim so that a rifle bullet meets the drone.
+func lead(from: Vector3) -> Vector3:
+	return drone.position + drone.velocity * (from.distance_to(drone.position) / RIFLE_SPEED)
+
+
+func rifle_shot(from: Vector3, at: Vector3) -> void:
+	if _shots.size() >= _tracers.instance_count:
+		return
+	# A fast drone is hard to follow.
+	var spread := 0.022 + minf(drone.velocity.length(), 30.0) * 0.0011
+	var dir := (at - from).normalized()
+	dir = (dir + Vector3(_rng.randfn(0.0, spread), _rng.randfn(0.0, spread), _rng.randfn(0.0, spread))).normalized()
+	_shots.append({"at": from, "vel": dir * RIFLE_SPEED, "life": 1.2, "fuse": INF, "damage": RIFLE_DAMAGE if drone.strike != null else RIFLE_DAMAGE_CALM, "own": _nobody, "from": from, "look": _tracer_look("rifle")})
+	_flash_at(from, false, 0.34)
+	var player := _rifles[_round % _rifles.size()]
+	player.global_position = from
+	player.pitch_scale = _rng.randf_range(1.35, 1.5)
+	player.play()
+
 
 func _clear_shots() -> void:
 	_shots.clear()
@@ -321,14 +387,44 @@ func _fire(t: Dictionary, aim: Vector3) -> void:
 	if t["weapon"] == "flak":
 		fuse = muzzle.distance_to(aim) / float(t["speed"]) * _rng.randf_range(0.93, 1.06)
 	if _shots.size() < _tracers.instance_count:
-		_shots.append({"at": muzzle, "vel": dir * float(t["speed"]), "life": 2.2, "fuse": fuse, "damage": t["damage"], "own": t["own"]})
+		_shots.append({"at": muzzle, "vel": dir * float(t["speed"]), "life": 2.2, "fuse": fuse, "damage": t["damage"], "own": t["own"], "from": muzzle, "look": _tracer_look(t["weapon"])})
 	_flash_at(muzzle, t["weapon"] == "flak")
 
 
-func _flash_at(at: Vector3, big: bool) -> void:
+## Width and colour of a round: every third is a bright tracer, shells are thicker.
+func _tracer_look(weapon: String) -> Array:
+	_round += 1
+	if weapon == "flak":
+		return [0.055, Color(1.0, 0.50, 0.20)]
+	return [0.026, Color(1.0, 0.46, 0.16)] if _round % 3 == 0 else [0.016, Color(0.34, 0.24, 0.15)]
+
+
+## Dust and a few sparks where a round lands.
+func _impact(at: Vector3) -> void:
+	if at.distance_to(drone.position) > 60.0:
+		return
+	_burst(at, 4, 0.7, 1.6, 0.55, [Color(0.55, 0.52, 0.47, 0.7), Color(0.5, 0.48, 0.44, 0.45), Color(0.5, 0.48, 0.44, 0.0)], 0.3, false)
+	_chunks(at, 5, 0.35, 7.0, Vector3(0.012, 0.012, 0.09), Color(1.0, 0.72, 0.35), true)
+
+
+## Used by the crash scene.
+func sparks(at: Vector3, size: float) -> void:
+	_chunks(at, int(34 * size) + 3, 0.6, 5.5 * size + 1.5, Vector3(0.006, 0.006, 0.05), Color(1.0, 0.72, 0.35), true)
+	_burst(at, int(9 * size) + 2, 1.3, 1.3 * size + 0.4, 0.5, [Color(0.55, 0.52, 0.48, 0.75), Color(0.5, 0.48, 0.45, 0.4), Color(0.5, 0.48, 0.45, 0.0)], 0.35, false)
+
+
+func wisp(at: Vector3) -> void:
+	_burst(at + Vector3.UP * 0.03, 1, 1.7, 0.12, 0.26, [Color(0.30, 0.29, 0.28, 0.0), Color(0.34, 0.33, 0.32, 0.42), Color(0.5, 0.5, 0.5, 0.0)], 0.75, false, 0.02)
+
+
+func splash(at: Vector3) -> void:
+	_burst(at, 30, 0.9, 4.5, 0.45, [Color(0.85, 0.9, 0.92, 0.9), Color(0.8, 0.86, 0.9, 0.6), Color(0.8, 0.86, 0.9, 0.0)], -9.0, false)
+
+
+func _flash_at(at: Vector3, big: bool, small := 0.7) -> void:
 	var p := _emitter(at, 5, 0.09)
 	var quad := QuadMesh.new()
-	quad.size = Vector2.ONE * (1.5 if big else 0.7)
+	quad.size = Vector2.ONE * (1.5 if big else small)
 	quad.material = _sprite_material(true)
 	p.mesh = quad
 	p.initial_velocity_max = 1.0
@@ -346,7 +442,7 @@ func _move_shots(delta: float) -> void:
 		var to: Vector3 = from + shot["vel"] * delta
 		shot["life"] -= delta
 		shot["fuse"] -= delta
-		var gone: bool = shot["life"] <= 0.0 or to.y < world.ground_height(to.x, to.z)
+		var gone: bool = shot["life"] <= 0.0 or to.y < drone.world.ground_height(to.x, to.z)
 		var near := Geometry3D.get_closest_point_to_segment(drone.position, from, to)
 		if shot["fuse"] < INF:
 			# Flak bursts around the drone; closer is worse.
@@ -362,14 +458,20 @@ func _move_shots(delta: float) -> void:
 		if not gone:
 			var ray := PhysicsRayQueryParameters3D.create(from, to)
 			ray.exclude = shot["own"]
-			gone = not space.intersect_ray(ray).is_empty()
+			var hit := space.intersect_ray(ray)
+			gone = not hit.is_empty()
+			if gone:
+				_impact(hit["position"])
 		if drone.crashed_state:
 			return
 		if gone:
 			_shots.remove_at(i)
 			continue
 		shot["at"] = to
-		_tracers.set_instance_transform(i, Transform3D(Basis.looking_at(shot["vel"], Vector3.UP if absf(shot["vel"].normalized().y) < 0.98 else Vector3.RIGHT), to))
+		var long := minf(shot["vel"].length() * EXPOSURE, to.distance_to(shot["from"]))
+		var turn := Basis.looking_at(shot["vel"], Vector3.UP if absf(shot["vel"].normalized().y) < 0.98 else Vector3.RIGHT)
+		_tracers.set_instance_transform(i, Transform3D(turn.scaled_local(Vector3(shot["look"][0], shot["look"][0], maxf(long, 0.05))), to))
+		_tracers.set_instance_color(i, shot["look"][1])
 		i += 1
 	_tracers.visible_instance_count = _shots.size()
 
@@ -437,6 +539,7 @@ func _move_missiles(delta: float) -> void:
 
 func _damage(amount: float, from: Vector3) -> void:
 	hull = maxf(0.0, hull - amount)
+	_since_hit = 0.0
 	_hit_sound.pitch_scale = _rng.randf_range(0.85, 1.2)
 	_hit_sound.play()
 	# Knocks the drone about.
@@ -445,7 +548,7 @@ func _damage(amount: float, from: Vector3) -> void:
 	drone.angular_velocity += Vector3(_rng.randfn(), _rng.randfn(), _rng.randfn()) * amount * 0.09
 	drone_hit.emit(amount)
 	if hull <= 0.0:
-		drone.trigger("Shot down")
+		drone.trigger("You were shot down")
 
 
 func next_drone() -> void:
@@ -559,7 +662,7 @@ func _emitter(at: Vector3, amount: int, life: float) -> CPUParticles3D:
 
 
 func _launch(p: CPUParticles3D) -> void:
-	_stage.add_child(p)
+	(_stage if _stage != null else self).add_child(p)
 	p.emitting = true
 	p.finished.connect(p.queue_free)
 
@@ -583,14 +686,14 @@ func _color_over_life(colors: Array) -> Gradient:
 	return ramp
 
 
-func _burst(at: Vector3, amount: int, life: float, speed: float, size: float, colors: Array, rise: float, glow: bool) -> void:
+func _burst(at: Vector3, amount: int, life: float, speed: float, size: float, colors: Array, rise: float, glow: bool, spot := 0.0) -> void:
 	var p := _emitter(at, amount, life)
 	var quad := QuadMesh.new()
 	quad.size = Vector2.ONE * size
 	quad.material = _sprite_material(glow)
 	p.mesh = quad
 	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
-	p.emission_sphere_radius = 0.9
+	p.emission_sphere_radius = spot if spot > 0.0 else minf(0.9, size * 0.5)
 	p.initial_velocity_min = speed * 0.15
 	p.initial_velocity_max = speed
 	p.damping_min = speed * 0.9

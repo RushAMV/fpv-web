@@ -6,6 +6,8 @@ shader_type spatial;
 uniform sampler2D albedo_tex : source_color, repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D normal_tex : repeat_enable, filter_linear_mipmap;
 uniform sampler2D noise_tex : repeat_enable, filter_linear_mipmap;
+global uniform float thermal;  // 1 = thermal camera
+uniform float heat = -1.0;  // brightness there; below 0 it follows from the material
 uniform float tile = 4.0;
 uniform bool use_uv = false;
 uniform bool object_space = false;  // for things that turn, so the paint stays put
@@ -14,6 +16,7 @@ uniform float grime = 1.0;
 uniform float moss = 1.0;
 uniform float base_roughness = 0.9;
 uniform float metal = 0.0;
+uniform float bounce = 1.0;  // bounced sunlight, nearly none at night
 uniform bool vol_on = false;
 uniform sampler3D light_vol : hint_default_white, repeat_disable, filter_linear;
 uniform vec3 vol_origin;
@@ -84,7 +87,7 @@ void fragment() {
 		vec2 l = texture(light_vol, (world_pos + n * 0.95 - vol_origin).xzy / vol_size.xzy).rg;
 		ALBEDO = col;
 		AO = 0.10 + 0.90 * pow(l.r, 0.72);
-		EMISSION = col * vec3(1.0, 0.93, 0.82) * (l.g * 0.85 + 0.022);
+		EMISSION = col * vec3(1.0, 0.93, 0.82) * (l.g * 0.85 + 0.022) * bounce;
 	}
 	ROUGHNESS = base_roughness;
 	METALLIC = metal;
@@ -92,4 +95,21 @@ void fragment() {
 	// Bumps turn into sparkle far away, so they fade out.
 	nm.xy *= mix(1.0, 0.25, smoothstep(6.0, 45.0, length(VERTEX)));
 	NORMAL = normalize((VIEW_MATRIX * vec4(t * nm.x + b * nm.y + n * max(nm.z, 0.2), 0.0)).xyz);
+	if (thermal > 0.5) {
+		// Masonry keeps the day's warmth, what faces the open sky cools, bare metal is cold.
+		float open = vol_on ? texture(light_vol, (world_pos + n * 0.95 - vol_origin).xzy / vol_size.xzy).r : COLOR.a;
+		float h = heat;
+		if (h < 0.0) {
+			h = mix(0.52, 0.33, smoothstep(0.4, 0.9, n.y) * smoothstep(0.3, 0.8, open));
+			h = mix(h, 0.13, step(0.05, metal));
+			h += (cloud - 0.5) * 0.22 - 0.10 * smoothstep(0.50, 0.75, streak) * wall;
+		}
+		h *= mix(0.70, 1.0, clamp(dot(texture(albedo_tex, uv).rgb, vec3(0.333)) / dot(textureLod(albedo_tex, uv, 9.0).rgb, vec3(0.333)), 0.0, 1.35));
+		h *= mix(0.78, 1.04, clamp(dot(NORMAL, VIEW), 0.0, 1.0));
+		ALBEDO = vec3(0.0);
+		METALLIC = 0.0;
+		SPECULAR = 0.0;
+		ROUGHNESS = 1.0;
+		EMISSION = vec3(pow(max(h, 0.02), 2.2));
+	}
 }

@@ -18,18 +18,22 @@ var strike: FpvStrike
 var kamikaze: bool = false
 var lessons: FpvLessons
 
+var night: bool = false
+var goggles: bool = false  # night vision
+var wreck: FpvWreck
 var _flying: bool = false
 var _touch_mode: bool = false
 var _loading: bool = false
 var _between_drones: bool = false
 var _attempt: int = 0
+var _crash_reason: String = ""
 var _had_pointer_lock: bool = false
 var _mode_before: Array[bool] = [true, false]  # angle_mode, easy
 
 
 func _ready() -> void:
 	# Laptops can have a touchscreen too, so those only switch when it is touched.
-	_touch_mode = OS.has_feature("mobile") or OS.has_feature("web_android") or OS.has_feature("web_ios")
+	_touch_mode = OS.has_feature("mobile")
 	# Godot 4.8 has no controller button for "press" in its default UI actions.
 	var press := InputEventJoypadButton.new()
 	press.button_index = JOY_BUTTON_A
@@ -51,12 +55,19 @@ func _ready() -> void:
 	strike = FpvStrike.new()
 	strike.name = "Strike"
 	strike.drone = drone
+	drone.guard = strike
 	add_child(strike)
 	strike.mission_over.connect(_on_mission_over)
 	strike.drone_hit.connect(func(damage: float):
 		control.rumble(0.5, minf(damage / 40.0, 1.0), 0.15)
 		hud.flash_static(0.12 + damage * 0.006)
 	)
+
+	wreck = FpvWreck.new()
+	wreck.name = "Wreck"
+	wreck.drone = drone
+	wreck.effects = strike
+	add_child(wreck)
 
 	lessons = FpvLessons.new()
 	lessons.name = "Lessons"
@@ -100,10 +111,14 @@ func _ready() -> void:
 	hud.reset_requested.connect(_reset_drone)
 	hud.mode_toggled.connect(_toggle_mode)
 	hud.quality_changed.connect(_apply_quality)
+	hud.soldiers_changed.connect(func(_on: bool): _post_soldiers())
 	hud.map_toggled.connect(_next_map)
 	hud.kamikaze_toggled.connect(_toggle_kamikaze)
 	hud.lessons_toggled.connect(_toggle_lessons)
 	hud.set_mode_name(false)
+	hud.set_time_name(night)
+	hud.time_toggled.connect(_toggle_night)
+	hud.touch.goggles_pressed.connect(_toggle_goggles)
 	hud.set_flight_mode(drone.mode_name())
 
 	control.pad_connected.connect(func(pad_name: String): hud.show_notice("CONTROLLER: " + pad_name, 2.5))
@@ -126,7 +141,7 @@ func _ready() -> void:
 			_retry_lesson()
 			return
 		control.rumble(0.8, 1.0, 0.4)
-		_end_flight("CRASHED", reason, "CLICK TO RESTART")
+		_show_crash(reason)
 	)
 	drone.gate_passed.connect(func(index: int, total: int):
 		world.set_active_gate(index % total)
@@ -194,6 +209,9 @@ func _input(event: InputEvent) -> void:
 					_start_flight()
 			JOY_BUTTON_Y:
 				_toggle_mode()
+			JOY_BUTTON_LEFT_SHOULDER:
+				if _flying:
+					_toggle_goggles()
 			JOY_BUTTON_X:
 				_detonate()
 			JOY_BUTTON_BACK:
@@ -213,6 +231,8 @@ func _input(event: InputEvent) -> void:
 		match key_event.keycode:
 			KEY_F:
 				_toggle_mode()
+			KEY_V:
+				_toggle_goggles()
 			KEY_G:
 				_detonate()
 			KEY_N:
@@ -243,7 +263,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	# Browsers only grant Pointer Lock / AudioContext from a genuine input event.
 	# _unhandled_input runs synchronously within that event, and ignores clicks
 	# consumed by menu buttons (so quality/reset buttons don't start the flight).
-	if hud.is_menu_open() and not hud.is_settings_open() and _is_activation(event):
+	if wreck.active and _between_drones and not event.is_echo() and _is_activation(event):
+		_start_flight()
+	elif hud.is_menu_open() and not hud.is_settings_open() and _is_activation(event):
 		_start_flight()
 
 
@@ -258,7 +280,37 @@ func _is_activation(event: InputEvent) -> bool:
 	return false
 
 
+## Plays the crash from outside before the menu comes up. A click skips the rest.
+func _show_crash(reason: String) -> void:
+	_flying = false
+	_between_drones = true
+	_crash_reason = reason
+	drone.disarm()
+	if reason.begins_with("Signal lost"):
+		wreck.clear()
+		lens.signal_loss.lose()
+	else:
+		lens.signal_loss.glitch()
+		wreck.begin()
+	_attempt += 1
+	var attempt := _attempt
+	await get_tree().create_timer(3.2 if wreck.active else 1.5).timeout
+	if attempt == _attempt:
+		_finish_crash()
+
+
+func _finish_crash() -> void:
+	if not _between_drones or kamikaze or lessons.active:
+		return
+	_attempt += 1
+	_between_drones = false
+	_end_flight("CRASHED", _crash_reason, "CLICK TO RESTART")
+
+
 func _start_flight() -> void:
+	if wreck.active and _between_drones and wreck.time > 0.7:
+		_finish_crash()
+		return
 	if _flying or _loading or _between_drones:
 		return
 	if lessons.is_finished:
@@ -268,6 +320,7 @@ func _start_flight() -> void:
 		drone.respawn()
 	elif drone.crashed_state or drone.battery <= 0.0:
 		_reset_drone()
+	wreck.clear()
 	hud.show_start(false)
 	hud.show_pause(false)
 	_flying = true
@@ -301,6 +354,8 @@ func _resume_flight() -> void:
 
 
 func _reset_drone() -> void:
+	wreck.clear()
+	_attempt += 1
 	if lessons.active:
 		lessons.restart_step()
 	else:
@@ -344,11 +399,42 @@ func _toggle_mode() -> void:
 	hud.show_notice("FLIGHT MODE: " + drone.mode_name(), 1.2)
 
 
+func _toggle_night() -> void:
+	if _loading:
+		return
+	night = not night
+	hud.set_time_name(night)
+	_apply_quality(hud.quality)
+	if night and not goggles:
+		_toggle_goggles()
+	elif not night and goggles:
+		_toggle_goggles()
+
+
+func _toggle_goggles() -> void:
+	goggles = not goggles
+	_apply_goggles()
+	hud.show_notice("NIGHT VISION " + ("ON" if goggles else "OFF"), 1.2)
+
+
+func _apply_goggles() -> void:
+	world.set_goggles(goggles)
+
+
 func _apply_quality(q: int) -> void:
 	world.set_low_quality(q >= 1)
+	world.set_night(night and not lessons.active)
+	_apply_goggles()
 	lens.set_low_quality(q)
 	get_viewport().msaa_3d = Viewport.MSAA_4X if q == 0 else (Viewport.MSAA_2X if q == 1 else Viewport.MSAA_DISABLED)
 	get_viewport().scaling_3d_scale = 1.0 if q == 0 else (0.85 if q == 1 else 0.75)
+	_post_soldiers()
+
+
+func _post_soldiers() -> void:
+	if world.people != null:
+		world.people.strike = strike
+		world.people.armed = hud.soldiers_armed
 
 
 func _make_world() -> FpvWorld:
@@ -430,9 +516,11 @@ func _retry_lesson() -> void:
 	_flying = false
 	_between_drones = true
 	hud.show_notice("TRY AGAIN", 1.8)
+	lens.signal_loss.glitch()
+	wreck.begin()
 	_attempt += 1
 	var attempt := _attempt
-	await get_tree().create_timer(1.6).timeout
+	await get_tree().create_timer(2.2).timeout
 	if attempt != _attempt or not _between_drones or not lessons.active:
 		return
 	_between_drones = false
@@ -478,6 +566,8 @@ func _on_detonated() -> void:
 	if hits == 0 and strike.hull <= 0.0:
 		text = "SHOT DOWN"
 	lens.signal_loss.lose()
+	if world.people != null:
+		world.people.scare(drone.position)
 	hud.show_notice(text, 3.0)
 	_attempt += 1
 	var attempt := _attempt

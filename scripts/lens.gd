@@ -43,6 +43,7 @@ func _process(delta: float) -> void:
 	fuse.drone = drone
 	fuse.visible = drone.strike != null and not drone.crashed_state
 	_mat.set_shader_parameter("grade", drone.world.grade)
+	_mat.set_shader_parameter("goggles", drone.world.goggles)
 	var now := drone.camera.global_transform
 	_mat.set_shader_parameter("tan_half", _tan_half())
 	# A jump (reset) or a stalled frame must not smear the whole screen.

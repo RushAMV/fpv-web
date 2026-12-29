@@ -9,6 +9,7 @@ signal pause_pressed()
 signal restart_pressed()
 signal skip_pressed()
 signal detonate_pressed()
+signal goggles_pressed()
 
 const RADIUS := 92.0
 const ZONE_TOP := 0.46  # sticks can start below this part of the screen
@@ -79,6 +80,8 @@ func _press(finger: int, at: Vector2) -> void:
 				restart_pressed.emit()
 			"SKIP":
 				skip_pressed.emit()
+			"EYE":
+				goggles_pressed.emit()
 			"BOOM":
 				detonate_pressed.emit()
 			"BOOST":
@@ -128,6 +131,8 @@ func _buttons() -> Dictionary:
 	}
 	if lessons != null and lessons.active:
 		all["SKIP"] = [Vector2(right - 200.0, 128.0), 30.0]
+	else:
+		all["EYE"] = [Vector2(right - 200.0, 128.0), 30.0]
 	if kamikaze:
 		all["BOOM"] = [Vector2(right - 82.0, size.y * ZONE_TOP - 62.0), 44.0]
 	return all
@@ -164,6 +169,10 @@ func _icon(button: String, at: Vector2, color: Color) -> void:
 			var tip := at + Vector2.from_angle(PI * 1.35) * 11.0
 			var way := Vector2.from_angle(PI * 1.85)
 			draw_colored_polygon(PackedVector2Array([tip + way * 11.0, tip - way.orthogonal() * 7.0, tip + way.orthogonal() * 7.0]), color)
+		"EYE":
+			for s: float in [-1.0, 1.0]:
+				draw_arc(at + Vector2(0, 9.0 * s), 17.0, -s * PI * 0.5 - 0.95, -s * PI * 0.5 + 0.95, 20, color, 2.5, true)
+			draw_circle(at, 4.5, color, true, -1.0, true)
 		"SKIP":
 			for i in 2:
 				var x := at.x - 9.0 + i * 10.0

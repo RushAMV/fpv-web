@@ -46,6 +46,35 @@ func box(center: Vector3, size: Vector3, color := Color.WHITE, basis := Basis.ID
 		_add_shape(_shapes[key], Transform3D(basis, center))
 
 
+## A bumpy square sheet of n x n points. Parts below the land (relative to base) are left out.
+func sheet(points: PackedVector3Array, land: PackedFloat32Array, n: int, base: float, color: Color) -> void:
+	var first := _verts.size()
+	var tris := PackedVector3Array()
+	for j in n:
+		for i in n:
+			var dx := points[j * n + mini(i + 1, n - 1)] - points[j * n + maxi(i - 1, 0)]
+			var dz := points[mini(j + 1, n - 1) * n + i] - points[maxi(j - 1, 0) * n + i]
+			_verts.append(points[j * n + i])
+			_normals.append(dz.cross(dx).normalized())
+			_colors.append(color)
+			_uvs.append(Vector2.ZERO)
+	for j in n - 1:
+		for i in n - 1:
+			var a := j * n + i
+			var quad: Array[int] = [a, a + 1, a + n, a + 1, a + n + 1, a + n]
+			if not quad.any(func(q: int) -> bool: return points[q].y - base > land[q]):
+				continue
+			for q in quad:
+				_indices.append(first + q)
+				tris.append(points[q])
+	if tris.is_empty():
+		return
+	var shape := ConcavePolygonShape3D.new()
+	shape.backface_collision = true
+	shape.set_faces(tris)
+	_add_shape(shape, Transform3D.IDENTITY)
+
+
 ## A beam between two points.
 func beam(a: Vector3, b: Vector3, thickness: float, color := Color.WHITE, solid := true) -> void:
 	var dir := b - a

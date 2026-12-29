@@ -7,6 +7,8 @@ uniform sampler2D tex : source_color, repeat_disable, filter_linear_mipmap;
 uniform vec3 tint : source_color = vec3(1.0);
 uniform float wind = 0.12;
 uniform float cutoff = 0.35;
+global uniform float thermal;
+uniform float heat = 0.66;
 
 varying vec3 soft_normal;
 
@@ -29,4 +31,11 @@ void fragment() {
 	BACKLIGHT = vec3(0.07, 0.09, 0.03) * COLOR.g;
 	ROUGHNESS = 0.85;
 	SPECULAR = 0.15;
+	if (thermal > 0.5) {
+		float h = heat * mix(0.62, 1.06, COLOR.g) * mix(0.80, 1.15, clamp(dot(c.rgb, vec3(1.1)), 0.0, 1.0));
+		ALBEDO = vec3(0.0);
+		BACKLIGHT = vec3(0.0);
+		SPECULAR = 0.0;
+		EMISSION = vec3(pow(h, 2.2));
+	}
 }

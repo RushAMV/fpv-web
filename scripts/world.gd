@@ -3,7 +3,7 @@ extends Node3D
 
 ## Base map and simple training course: sky, fog, ground grid, eight racing gates,
 ## and height/scale reference pylons. Everything is generated in code so the
-## web export stays tiny and loads almost instantly.
+## download stays small.
 
 @export var low_quality: bool = false
 
@@ -16,6 +16,11 @@ var water_level: float = -1000.0
 var grade: float = 0.0  # bodycam colours: faded, contrasty, blown highlights
 var free_roam: bool = false  # no gates, laps or battery drain
 
+var night: bool = false
+var goggles: bool = false  # thermal night vision on
+var people: FpvPeople
+var _day := {}  # daylight values, to come back to
+var _plain_view := {}  # how the picture looks without the thermal camera
 var _gate_rings: Array[MeshInstance3D] = []
 
 var _mat_gate_a: StandardMaterial3D
@@ -37,7 +42,61 @@ func light_at(_p: Vector3) -> Vector2:
 func set_low_quality(enabled: bool) -> void:
 	low_quality = enabled
 	if _sun != null:
+		if not _day.is_empty():
+			_sun.light_energy = _day["sun"]
 		_sun.shadow_enabled = not enabled
+
+
+## How bright a person at this point looks.
+func people_light(p: Vector3) -> float:
+	return 0.35 + 0.65 * light_at(p).x
+
+
+## Moonlight or daylight. Call after set_low_quality, which restores the daytime sun.
+func set_night(on: bool) -> void:
+	night = on
+	var thermal := goggles
+	set_goggles(false)
+	var env := (find_children("*", "WorldEnvironment", false, false)[0] as WorldEnvironment).environment
+	if _day.is_empty():
+		_day = {"sky": env.background_energy_multiplier, "ambient": env.ambient_light_energy, "fog": env.fog_light_color, "color": _sun.light_color}
+	_day["sun"] = _sun.light_energy
+	_dim(env)
+	_sun.light_energy = _day["sun"] * (0.20 if on else 1.0)
+	_sun.light_color = Color(0.62, 0.76, 1.0) if on else _day["color"]
+	set_goggles(thermal)
+
+
+func _dim(env: Environment) -> void:
+	env.background_energy_multiplier = _day["sky"] * (0.13 if night else 1.0)
+	env.ambient_light_energy = _day["ambient"]
+	env.fog_light_color = Color(0.040, 0.052, 0.078) if night else _day["fog"]
+
+
+## The thermal camera sees heat instead of light, so day and night look the same. Our own
+## shaders show their heat; everything else is lit evenly and its brightness is used.
+func set_goggles(on: bool) -> void:
+	if on == not _plain_view.is_empty():
+		goggles = on
+		return
+	goggles = on
+	RenderingServer.global_shader_parameter_set("thermal", 1.0 if on else 0.0)
+	var env := (find_children("*", "WorldEnvironment", false, false)[0] as WorldEnvironment).environment
+	_sun.visible = not on
+	if not on:
+		for key: String in _plain_view:
+			env.set(key, _plain_view[key])
+		_plain_view.clear()
+		return
+	var view := {
+		"background_mode": Environment.BG_COLOR, "background_color": Color(0.10, 0.10, 0.10), "background_energy_multiplier": 1.0,
+		"ambient_light_source": Environment.AMBIENT_SOURCE_COLOR, "ambient_light_color": Color(0.8, 0.8, 0.8), "ambient_light_energy": 0.5,
+		"reflected_light_source": Environment.REFLECTION_SOURCE_DISABLED, "tonemap_mode": Environment.TONE_MAPPER_LINEAR,
+		"tonemap_exposure": 1.0, "fog_light_color": Color(0.36, 0.36, 0.36),
+	}
+	for key: String in view:
+		_plain_view[key] = env.get(key)
+		env.set(key, view[key])
 
 
 func _ready() -> void:
