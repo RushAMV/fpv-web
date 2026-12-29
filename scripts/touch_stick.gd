@@ -6,7 +6,7 @@ extends Control
 
 signal vector_changed(value: Vector2)
 
-@export var stick_radius: float = 90.0
+@export var stick_radius: float = 120.0
 
 var _active_pointer: int = -1
 var _value: Vector2 = Vector2.ZERO
@@ -73,6 +73,6 @@ func _draw() -> void:
 	draw_arc(center, stick_radius, 0.0, TAU, 48, ring_color, 2.0, true)
 	draw_line(center - Vector2(stick_radius, 0), center + Vector2(stick_radius, 0), Color(1, 1, 1, 0.10), 1.0)
 	draw_line(center - Vector2(0, stick_radius), center + Vector2(0, stick_radius), Color(1, 1, 1, 0.10), 1.0)
-	draw_circle(center + _value * stick_radius, 22.0, knob_color)
+	draw_circle(center + _value * stick_radius, 26.0, knob_color)
 	if _theme_font != null:
 		draw_string(_theme_font, center + Vector2(-12.0, stick_radius + 22.0), "THR / YAW" if name == "StickLeft" else "PITCH / ROLL", HORIZONTAL_ALIGNMENT_CENTER, -1, 12, Color(1, 1, 1, 0.55))

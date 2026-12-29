@@ -66,9 +66,7 @@ func _ready() -> void:
 	hud.set_drone(drone, lens)
 	hud.set_map_name(MAPS[map_index])
 	hud.set_touch_mode(_touch_mode)
-	var start_quality := 1 if (default_mobile_quality or (_touch_mode and OS.has_feature("web"))) else 0
-	hud.set_quality(start_quality)
-	_apply_quality(start_quality)
+	_apply_quality(hud.quality)
 	hud.show_start(true)
 
 	control.touch_left = Vector2.ZERO
@@ -269,10 +267,10 @@ func _toggle_mode() -> void:
 
 
 func _apply_quality(q: int) -> void:
-	world.set_low_quality(q == 1)
-	lens.set_low_quality(q == 1)
-	get_viewport().msaa_3d = Viewport.MSAA_DISABLED if q == 1 else Viewport.MSAA_4X
-	get_viewport().scaling_3d_scale = 0.75 if q == 1 else 1.0
+	world.set_low_quality(q >= 1)
+	lens.set_low_quality(q)
+	get_viewport().msaa_3d = Viewport.MSAA_4X if q == 0 else (Viewport.MSAA_2X if q == 1 else Viewport.MSAA_DISABLED)
+	get_viewport().scaling_3d_scale = 1.0 if q == 0 else (0.85 if q == 1 else 0.75)
 
 
 func _make_world() -> FpvWorld:

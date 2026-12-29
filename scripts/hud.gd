@@ -16,7 +16,7 @@ signal stick_right_changed(value: Vector2)
 const SETTINGS_PATH := "user://settings.cfg"
 
 var drone: FpvDrone
-var quality: int = 0  # 0 = High, 1 = Mobile
+var quality: int = 0  # 0 = High, 1 = Mid range, 2 = Low end, 3 = Mobile
 var touch_mode: bool = false
 
 var analog_fx: ColorRect
@@ -39,6 +39,15 @@ var stick_right: TouchStick
 
 
 func _ready() -> void:
+	_settings.load(SETTINGS_PATH)
+	# Auto-detect mobile on first run; saved preference wins on later runs.
+	var saved: Variant = _settings.get_value("display", "quality", -1)
+	if saved != null and int(saved) >= 0:
+		quality = int(saved)
+	elif OS.has_feature("web"):
+		quality = 3
+	else:
+		quality = 0
 	_build_analog_fx()
 	_build_osd()
 	_build_sticks()
@@ -96,9 +105,11 @@ func _process(delta: float) -> void:
 
 
 func set_quality(q: int) -> void:
-	quality = clampi(q, 0, 1)
+	quality = clampi(q, 0, 3)
+	_settings.set_value("display", "quality", quality)
+	_settings.save(SETTINGS_PATH)
 	if stick_left != null and stick_right != null:
-		var show_sticks := touch_mode or quality == 1
+		var show_sticks := touch_mode or quality >= 2
 		stick_left.visible = show_sticks
 		stick_right.visible = show_sticks
 	quality_changed.emit(quality)
@@ -253,18 +264,14 @@ func _make_menu(title: String, subtitle: String, button_text: String) -> Control
 
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 12)
+	row.add_theme_constant_override("separation", 10)
 	box.add_child(row)
 
-	var high_btn := Button.new()
-	high_btn.text = "Quality: HIGH"
-	high_btn.pressed.connect(func(): set_quality(0))
-	row.add_child(high_btn)
-
-	var mobile_btn := Button.new()
-	mobile_btn.text = "Quality: MOBILE"
-	mobile_btn.pressed.connect(func(): set_quality(1))
-	row.add_child(mobile_btn)
+	for tier in [["HIGH", 0], ["MID", 1], ["LOW", 2], ["MOBILE", 3]]:
+		var btn := Button.new()
+		btn.text = "Quality: " + str(tier[0])
+		btn.pressed.connect(func(q: int): set_quality(q), tier[1])
+		row.add_child(btn)
 
 	var mode_btn := Button.new()
 	mode_btn.text = "CONTROLS (F)"
