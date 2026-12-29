@@ -5,7 +5,7 @@ shader_type canvas_item;
 
 uniform float static_amount : hint_range(0.0, 0.3) = 0.055;
 uniform float scanline_amount : hint_range(0.0, 0.3) = 0.08;
-uniform float vignette_amount : hint_range(0.0, 1.0) = 0.42;
+uniform float vignette_amount : hint_range(0.0, 1.0) = 0.15;
 uniform float speed = 1.0;
 
 float hash(vec2 p) {

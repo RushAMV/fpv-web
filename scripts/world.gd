@@ -1,19 +1,31 @@
 class_name FpvWorld
 extends Node3D
 
-## Procedural FPV practice course: sky, fog, ground grid, eight racing gates,
+## Base map and simple training course: sky, fog, ground grid, eight racing gates,
 ## and height/scale reference pylons. Everything is generated in code so the
 ## web export stays tiny and loads almost instantly.
 
 @export var low_quality: bool = false
 
 var gates: Array[Dictionary] = []
+var spawn_position := Vector3(0.0, 0.4, 18.0)
+var spawn_yaw: float = 0.0
+var center := Vector2(0.0, -20.0)
+var flight_radius: float = 140.0
+var water_level: float = -1000.0
+var free_roam: bool = false  # no gates, laps or battery drain
+
+var _gate_rings: Array[MeshInstance3D] = []
 
 var _mat_gate_a: StandardMaterial3D
 var _mat_gate_b: StandardMaterial3D
 var _mat_pylon: StandardMaterial3D
 var _mat_pad: StandardMaterial3D
 var _sun: DirectionalLight3D
+
+
+func ground_height(_x: float, _z: float) -> float:
+	return 0.0
 
 
 func set_low_quality(enabled: bool) -> void:
@@ -38,10 +50,10 @@ func _make_materials() -> void:
 	_mat_gate_a.roughness = 0.35
 
 	_mat_gate_b = StandardMaterial3D.new()
-	_mat_gate_b.albedo_color = Color(1.0, 0.52, 0.14)
+	_mat_gate_b.albedo_color = Color(0.95, 0.36, 0.24)
 	_mat_gate_b.emission_enabled = true
-	_mat_gate_b.emission = Color(0.75, 0.28, 0.04)
-	_mat_gate_b.emission_energy_multiplier = 1.2
+	_mat_gate_b.emission = Color(0.75, 0.16, 0.08)
+	_mat_gate_b.emission_energy_multiplier = 0.4
 	_mat_gate_b.roughness = 0.35
 
 	_mat_pylon = StandardMaterial3D.new()
@@ -115,8 +127,8 @@ func _build_ground() -> void:
 	var ring := TorusMesh.new()
 	ring.inner_radius = 2.8
 	ring.outer_radius = 3.0
-	ring.rings = 8
-	ring.ring_segments = 32
+	ring.rings = 32
+	ring.ring_segments = 8
 	pad_ring.mesh = ring
 	pad_ring.material_override = _mat_gate_b
 	pad_ring.position = Vector3(0.0, 0.1, 18.0)
@@ -139,6 +151,7 @@ func _make_grid_texture() -> ImageTexture:
 
 func _build_course() -> void:
 	var points := [
+		Vector3(0.0, 5.0, 12.0),  # straight ahead of the launch pad
 		Vector3(0.0, 5.0, 0.0),
 		Vector3(18.0, 5.5, -14.0),
 		Vector3(30.0, 4.5, -36.0),
@@ -146,7 +159,6 @@ func _build_course() -> void:
 		Vector3(-14.0, 5.0, -52.0),
 		Vector3(-30.0, 4.5, -30.0),
 		Vector3(-20.0, 6.5, -8.0),
-		Vector3(0.0, 5.0, 12.0),
 	]
 
 	gates.clear()
@@ -156,8 +168,14 @@ func _build_course() -> void:
 		var forward := next_p - p
 		forward.y = 0.0
 		forward = forward.normalized()
-		gates.append({"position": p, "radius": 4.0, "forward": forward})
-		_add_gate(p, forward, i % 2 == 0)
+		if i > 0:
+			# Face halfway between the way in and the way out, so no gate is edge-on.
+			var way_in: Vector3 = p - points[i - 1]
+			way_in.y = 0.0
+			forward = (forward + way_in.normalized()).normalized()
+		gates.append({"position": p, "radius": 3.55, "forward": forward, "ring_radius": 3.775, "tube_radius": 0.225})
+		_add_gate(p, forward)
+	set_active_gate(0)
 
 	# Pylons give strong motion/height cues while flying.
 	var pylon_mesh := CylinderMesh.new()
@@ -173,37 +191,65 @@ func _build_course() -> void:
 		pylon.material_override = _mat_pylon
 		pylon.position = Vector3(cos(angle) * radius, 3.5, -24.0 + sin(angle) * radius)
 		add_child(pylon)
+		_add_pole_body(pylon.position, 0.28, 7.0)
 
 
-func _add_gate(p: Vector3, forward: Vector3, color_a: bool) -> void:
-	var y_axis := forward.normalized()
-	var x_axis := Vector3.UP.cross(y_axis).normalized()
-	if x_axis.length_squared() < 0.001:
-		x_axis = Vector3.RIGHT
-	var z_axis := x_axis.cross(y_axis).normalized()
+func show_gates(enabled: bool) -> void:
+	for ring in _gate_rings:
+		ring.visible = enabled
 
-	var ring_mesh := TorusMesh.new()
-	ring_mesh.inner_radius = 3.55
-	ring_mesh.outer_radius = 4.0
-	ring_mesh.rings = 10
-	ring_mesh.ring_segments = 32
 
-	var ring := MeshInstance3D.new()
-	ring.name = "GateRing"
-	ring.mesh = ring_mesh
-	ring.material_override = _mat_gate_a if color_a else _mat_gate_b
-	ring.transform = Transform3D(Basis(x_axis, y_axis, z_axis), p)
-	add_child(ring)
+## The next gate to fly through is cyan, all others are orange.
+func set_active_gate(index: int) -> void:
+	for i in _gate_rings.size():
+		_gate_rings[i].material_override = _mat_gate_a if i == index else _mat_gate_b
 
-	# Two support legs to the ground.
+
+func _add_gate(p: Vector3, forward: Vector3) -> void:
+	var x_axis := _add_ring(p, forward, 3.55, 4.0)
+
+	# Two support legs from the ground up to the sides of the ring.
 	var leg_mesh := CylinderMesh.new()
 	leg_mesh.top_radius = 0.14
 	leg_mesh.bottom_radius = 0.20
-	leg_mesh.height = maxf(p.y - 4.0, 0.5)
+	leg_mesh.height = p.y
 	leg_mesh.radial_segments = 6
 	for side in [-1.0, 1.0]:
 		var leg := MeshInstance3D.new()
 		leg.mesh = leg_mesh
 		leg.material_override = _mat_pylon
-		leg.position = p + x_axis * (3.75 * side) - Vector3.UP * (p.y - leg_mesh.height * 0.5)
+		leg.position = p + x_axis * (3.9 * side) - Vector3.UP * (p.y * 0.5)
 		add_child(leg)
+		_add_pole_body(leg.position, 0.18, p.y)
+
+
+func _add_pole_body(at: Vector3, radius: float, height: float) -> void:
+	var shape := CylinderShape3D.new()
+	shape.radius = radius
+	shape.height = height
+	var node := CollisionShape3D.new()
+	node.shape = shape
+	var body := StaticBody3D.new()
+	body.position = at
+	body.add_child(node)
+	add_child(body)
+
+
+## A glowing hoop facing along forward.
+func _add_ring(p: Vector3, forward: Vector3, inner: float, outer: float) -> Vector3:
+	var y_axis := forward.normalized()
+	var x_axis := Vector3.UP.cross(y_axis).normalized()
+	if x_axis.length_squared() < 0.001:
+		x_axis = Vector3.RIGHT
+	var ring_mesh := TorusMesh.new()
+	ring_mesh.inner_radius = inner
+	ring_mesh.outer_radius = outer
+	ring_mesh.rings = 48
+	ring_mesh.ring_segments = 10
+	var ring := MeshInstance3D.new()
+	ring.name = "GateRing"
+	ring.mesh = ring_mesh
+	ring.transform = Transform3D(Basis(x_axis, y_axis, x_axis.cross(y_axis).normalized()), p)
+	add_child(ring)
+	_gate_rings.append(ring)
+	return x_axis
