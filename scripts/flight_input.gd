@@ -5,10 +5,21 @@ extends Node
 ## sticks into one set of drone controls: throttle (0..1) and pitch/yaw/roll (-1..1).
 ## Positive pitch = nose up, positive roll = bank right, positive yaw = turn right.
 
-const DEADZONE := 0.08
-const MOUSE_SENSITIVITY := 0.0024
+signal pad_connected(pad_name: String)
+signal pad_lost(was_flying: bool)
 
-var throttle: float = 0.0
+const DEADZONE := 0.10
+const TOUCH_DEADZONE := 0.06  # smaller than stick/gamepad; fingers are imprecise
+const RADIO_DEADZONE := 0.02
+const KEY_RAMP := 6.0  # how fast a held key reaches full stick
+const ACRO_KEY_LIMIT := 0.45  # keys are on/off, so cap them in ACRO
+const KEY_THROTTLE_RATE := 0.6  # ACRO throttle change per second
+const MOUSE_SENSITIVITY := 0.0024
+const LOOK_SENSITIVITY := 0.0022  # EASY, radians per pixel
+const LOOK_RATE := Vector2(2.7, 1.9)  # EASY, radians per second at full stick
+
+var throttle: float = 0.0  # ACRO: direct motor power
+var climb: float = 0.0  # ANGLE: -1 descend, 0 hold height, 1 climb
 var yaw: float = 0.0
 var pitch: float = 0.0
 var roll: float = 0.0
@@ -16,14 +27,72 @@ var roll: float = 0.0
 var mouse_yaw: float = 0.0
 var mouse_pitch: float = 0.0
 
+var look: Vector2 = Vector2.ZERO  # EASY, ANGLE: view turn this tick, radians (right, up)
+var _mouse_look: Vector2 = Vector2.ZERO
+
 var touch_left: Vector2 = Vector2.ZERO
 var touch_right: Vector2 = Vector2.ZERO
+var touch_boost: bool = false
+var touch_used: bool = false  # playing on a touchscreen
+
+var pad: int = -1  # controller in use, -1 = none
+var pad_used: bool = false  # true while the controller is the last thing touched
 
 var _dragging: bool = false
+var boost: bool = false  # Shift or the right bumper
+
+var _key_throttle: float = 0.0
+var _key_stick: Vector3 = Vector3.ZERO  # pitch, yaw, roll
 
 var keyboard_enabled: bool = true
 var gamepad_enabled: bool = true
 var mouse_look_enabled: bool = true
+
+
+func _ready() -> void:
+	Input.joy_connection_changed.connect(_on_joy_connection_changed)
+	var found := Input.get_connected_joypads()
+	if not found.is_empty():
+		pad = found[0]
+
+
+func _on_joy_connection_changed(device: int, connected: bool) -> void:
+	if connected:
+		if pad < 0:
+			pad = device
+		pad_connected.emit(Input.get_joy_name(device))
+	elif device == pad:
+		var left := Input.get_connected_joypads()
+		pad = left[0] if not left.is_empty() else -1
+		var in_use := pad_used
+		pad_used = false
+		pad_lost.emit(in_use)
+
+
+## The controller that moved last is the one that flies.
+func _input(event: InputEvent) -> void:
+	if event is InputEventJoypadButton or (event is InputEventJoypadMotion and absf((event as InputEventJoypadMotion).axis_value) > 0.3):
+		pad = event.device
+		pad_used = true
+	elif event is InputEventKey or event is InputEventScreenTouch:
+		pad_used = false
+
+
+## Mouse and keyboard pilots aim the camera; sticks fly with it fixed to the frame.
+func is_mouse_pilot() -> bool:
+	return mouse_look_enabled and not pad_used
+
+
+## Gamepads have a known button layout; RC radios show up as an unknown joystick.
+func is_radio() -> bool:
+	return pad >= 0 and not Input.is_joy_known(pad)
+
+
+func rumble(weak: float, strong: float, seconds: float) -> void:
+	if pad >= 0 and pad_used:
+		Input.start_joy_vibration(pad, weak, strong, seconds)
+	elif touch_used and maxf(weak, strong) > 0.3:
+		Input.vibrate_handheld(int(seconds * 400.0))
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -37,46 +106,80 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseMotion and (Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED or _dragging):
 		var mm := event as InputEventMouseMotion
+		_mouse_look += Vector2(mm.relative.x, -mm.relative.y) * LOOK_SENSITIVITY
 		mouse_yaw += mm.relative.x * MOUSE_SENSITIVITY
 		mouse_pitch -= mm.relative.y * MOUSE_SENSITIVITY
 
 
-func poll(delta: float) -> void:
-	var kb_throttle := 0.0
+func reset_throttle() -> void:
+	_key_throttle = 0.0
+	_key_stick = Vector3.ZERO
+	mouse_yaw = 0.0
+	mouse_pitch = 0.0
+	_mouse_look = Vector2.ZERO
+
+
+func set_key_throttle(value: float) -> void:
+	_key_throttle = value
+
+
+func poll(delta: float, angle_mode: bool, easy := false) -> void:
+	if easy or angle_mode:
+		mouse_yaw = 0.0  # the mouse turns the view directly instead
+		mouse_pitch = 0.0
+	var look_stick := Vector2.ZERO
+	var kb_climb := 0.0
 	var kb_yaw := 0.0
 	var kb_pitch := 0.0
 	var kb_roll := 0.0
 	if keyboard_enabled:
-		kb_throttle = float(Input.is_key_pressed(KEY_SHIFT)) - float(Input.is_key_pressed(KEY_CTRL))
-		kb_throttle = clampf(kb_throttle, 0.0, 1.0)
+		# Not Ctrl: Ctrl+W closes the browser tab.
+		kb_climb = float(Input.is_key_pressed(KEY_SPACE)) - float(Input.is_key_pressed(KEY_C))
 		kb_yaw = float(Input.is_key_pressed(KEY_E)) - float(Input.is_key_pressed(KEY_Q))
 		kb_pitch = float(Input.is_key_pressed(KEY_S)) - float(Input.is_key_pressed(KEY_W))
 		kb_roll = float(Input.is_key_pressed(KEY_D)) - float(Input.is_key_pressed(KEY_A))
 
+	var key_limit := 1.0 if angle_mode else ACRO_KEY_LIMIT
+	_key_stick = _key_stick.move_toward(Vector3(kb_pitch, kb_yaw, kb_roll) * key_limit, delta * KEY_RAMP)
+	# In ACRO the keyboard throttle stays where you leave it, like a real throttle stick.
+	_key_throttle = 0.0 if angle_mode else clampf(_key_throttle + kb_climb * KEY_THROTTLE_RATE * delta, 0.0, 1.0)
+
+	boost = touch_boost or (keyboard_enabled and Input.is_key_pressed(KEY_SHIFT))
+	if pad >= 0 and not is_radio():
+		boost = boost or Input.is_joy_button_pressed(pad, JOY_BUTTON_RIGHT_SHOULDER)
+
+	var pad_climb := 0.0
 	var pad_throttle := 0.0
 	var pad_yaw := 0.0
 	var pad_pitch := 0.0
 	var pad_roll := 0.0
-	if gamepad_enabled and not Input.get_connected_joypads().is_empty():
-		var lx := Input.get_joy_axis(0, JOY_AXIS_LEFT_X)
-		var ly := Input.get_joy_axis(0, JOY_AXIS_LEFT_Y)
-		var rx := Input.get_joy_axis(0, JOY_AXIS_RIGHT_X)
-		var ry := Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y)
-		pad_yaw = _dz(lx)
-		pad_roll = _dz(rx)
-		pad_pitch = _dz(ry)
-		# Mode 2: left stick up = more throttle. Center stick = 0 throttle.
-		pad_throttle = 0.0
-		if ly < -DEADZONE:
-			pad_throttle = clampf((-ly - DEADZONE) / (1.0 - DEADZONE), 0.0, 1.0)
-		var r2 := Input.get_joy_axis(0, JOY_AXIS_TRIGGER_RIGHT)
-		var l2 := Input.get_joy_axis(0, JOY_AXIS_TRIGGER_LEFT)
-		if r2 > DEADZONE:
-			pad_throttle = clampf(pad_throttle + r2 * 0.6, 0.0, 1.0)
-		if l2 > DEADZONE:
-			pad_throttle = clampf(pad_throttle - l2 * 0.8, 0.0, 1.0)
+	if gamepad_enabled and pad >= 0:
+		if is_radio():
+			# RC radio over USB: channels arrive as roll, pitch, throttle, yaw (AETR) with
+			# up = positive, and the throttle stick uses its whole travel.
+			pad_roll = _dz(Input.get_joy_axis(pad, 0 as JoyAxis), RADIO_DEADZONE)
+			pad_pitch = -_dz(Input.get_joy_axis(pad, 1 as JoyAxis), RADIO_DEADZONE)
+			pad_yaw = _dz(Input.get_joy_axis(pad, 3 as JoyAxis), RADIO_DEADZONE)
+			var stick := Input.get_joy_axis(pad, 2 as JoyAxis)
+			pad_climb = _dz(stick)
+			pad_throttle = clampf(stick * 0.5 + 0.5, 0.0, 1.0) if pad_used else 0.0
+		elif easy:
+			# Like any other game: left stick moves, right stick looks, triggers go up and down.
+			pad_roll = _dz(Input.get_joy_axis(pad, JOY_AXIS_LEFT_X))
+			pad_pitch = _dz(Input.get_joy_axis(pad, JOY_AXIS_LEFT_Y))
+			look_stick = Vector2(_dz(Input.get_joy_axis(pad, JOY_AXIS_RIGHT_X)), -_dz(Input.get_joy_axis(pad, JOY_AXIS_RIGHT_Y)))
+			pad_climb = _dz(Input.get_joy_axis(pad, JOY_AXIS_TRIGGER_RIGHT)) - _dz(Input.get_joy_axis(pad, JOY_AXIS_TRIGGER_LEFT))
+		else:
+			pad_yaw = _dz(Input.get_joy_axis(pad, JOY_AXIS_LEFT_X))
+			pad_roll = _dz(Input.get_joy_axis(pad, JOY_AXIS_RIGHT_X))
+			pad_pitch = _dz(Input.get_joy_axis(pad, JOY_AXIS_RIGHT_Y))
+			# Mode 2: left stick up (or the right trigger) = more throttle, centre = none.
+			var up := -_dz(Input.get_joy_axis(pad, JOY_AXIS_LEFT_Y))
+			var triggers := _dz(Input.get_joy_axis(pad, JOY_AXIS_TRIGGER_RIGHT)) - _dz(Input.get_joy_axis(pad, JOY_AXIS_TRIGGER_LEFT))
+			pad_climb = clampf(up + triggers, -1.0, 1.0)
+			pad_throttle = maxf(pad_climb, 0.0)
 
-	var touch_throttle := clampf(-touch_left.y, 0.0, 1.0)
+	var touch_throttle := clampf(-_dz(touch_left.y, TOUCH_DEADZONE), 0.0, 1.0)
 	var touch_yaw := _dz(touch_left.x)
 	var touch_roll := _dz(touch_right.x)
 	var touch_pitch := _dz(touch_right.y)
@@ -88,16 +191,24 @@ func poll(delta: float) -> void:
 	mouse_yaw *= decay
 	mouse_pitch *= decay
 
-	yaw = _pick(kb_yaw, pad_yaw, touch_yaw, mouse_yaw_rate)
-	pitch = _pick(kb_pitch, pad_pitch, touch_pitch, mouse_pitch_rate)
-	roll = _pick(kb_roll, pad_roll, touch_roll, 0.0)
-	throttle = maxf(kb_throttle, maxf(pad_throttle, touch_throttle))
+	yaw = _pick(_key_stick.y, pad_yaw, touch_yaw, mouse_yaw_rate)
+	pitch = _pick(_key_stick.x, pad_pitch, touch_pitch, mouse_pitch_rate)
+	roll = _pick(_key_stick.z, pad_roll, touch_roll, 0.0)
+	throttle = maxf(_key_throttle, maxf(pad_throttle, touch_throttle))
+	climb = _pick(kb_climb, pad_climb, -_dz(touch_left.y), 0.0)
+	if easy:
+		look_stick.x = clampf(look_stick.x + yaw, -1.0, 1.0)
+		look_stick *= look_stick.abs().lerp(Vector2.ONE, 0.4)  # gentle around the centre
+		look = _mouse_look + look_stick * LOOK_RATE * delta
+	else:
+		look = _mouse_look if angle_mode else Vector2.ZERO
+	_mouse_look = Vector2.ZERO
 
 
-func _dz(v: float) -> float:
-	if absf(v) < DEADZONE:
+func _dz(v: float, zone := DEADZONE) -> float:
+	if absf(v) < zone:
 		return 0.0
-	return clampf((v - signf(v) * DEADZONE) / (1.0 - DEADZONE), -1.0, 1.0)
+	return clampf((v - signf(v) * zone) / (1.0 - zone), -1.0, 1.0)
 
 
 func _pick(a: float, b: float, c: float, d: float) -> float:

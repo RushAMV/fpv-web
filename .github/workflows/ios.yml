@@ -1,0 +1,42 @@
+name: Build iOS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Godot 4.8
+        run: |
+          curl -L -o godot.zip https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_macos.universal.zip
+          unzip godot.zip
+          sudo mv Godot.app/Contents/MacOS/Godot /usr/local/bin/godot
+
+      - name: Install export templates
+        run: |
+          curl -L -o templates.tpz https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz
+          mkdir -p "$HOME/Library/Application Support/Godot/export_templates/4.8.stable"
+          unzip templates.tpz -d tpz
+          mv tpz/templates/* "$HOME/Library/Application Support/Godot/export_templates/4.8.stable/"
+
+      - name: Export Xcode project
+        run: godot --headless --export-release "iOS" build/ios
+
+      - name: Build unsigned IPA
+        run: |
+          PROJ=$(find build/ios -name "*.xcodeproj" -maxdepth 2 | head -n 1)
+          SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{getline; print $1; exit}')
+          xcodebuild -project "$PROJ" -scheme "$SCHEME" -configuration Release \
+            -sdk iphoneos -archivePath build/Rushwing.xcarchive \
+            archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+          mkdir Payload
+          cp -R build/Rushwing.xcarchive/Products/Applications/*.app Payload/
+          zip -r Rushwing-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rushwing-ipa
+          path: Rushwing-unsigned.ipa
