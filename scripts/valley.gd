@@ -22,6 +22,8 @@ var _cells := {}
 
 func _init() -> void:
 	super()
+	town = false
+	_footprints.clear()
 	free_roam = true
 	spawn_position = Vector3(-45.0, 0.0, 34.0)
 	spawn_yaw = 0.0

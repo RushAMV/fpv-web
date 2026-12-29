@@ -6,6 +6,9 @@ extends Control
 
 var drone: FpvDrone
 var lens: FpvLens
+var lessons: FpvLessons
+var touch: bool = false  # thumbs cover the bottom corners
+var margins := Vector2.ZERO  # left and right space taken by a notch
 var notice: String = ""
 var notice_time: float = 0.0
 var _font: Font
@@ -71,55 +74,69 @@ func _draw() -> void:
 
 	if drone.strike != null:
 		_draw_targets(warn)
+	elif lessons != null and lessons.active:
+		var goal: Variant = lessons.marker()
+		if goal != null:
+			_draw_marker(goal, cyan)
 	elif drone.gate_index < drone.gates.size():
 		_draw_marker(drone.gates[drone.gate_index]["position"], cyan)
 
 	# Top-left: status and battery
 	var status := "CRASHED" if drone.crashed_state else ("ARMED" if drone.armed else "DISARMED")
 	var status_color := warn if drone.crashed_state else (cyan if drone.armed else white)
-	_text(Vector2(margin, margin), status + "   " + drone.mode_name(), 18, status_color)
+	_text(Vector2(margins.x + margin, margin), status + "   " + drone.mode_name(), 18, status_color)
 
 	var bat_color := cyan if drone.battery > 25.0 else warn
-	_text(Vector2(margin, margin + 28), "BATT  %.0f%%   %.1fV" % [drone.battery, 16.4 * drone.battery / 100.0], 16, bat_color)
+	_text(Vector2(margins.x + margin, margin + 28), "BATT  %.0f%%   %.1fV" % [drone.battery, 16.4 * drone.battery / 100.0], 16, bat_color)
 	if drone.battery <= 25.0:
-		_text(Vector2(margin, margin + 52), "LOW BATTERY", 16, warn)
+		_text(Vector2(margins.x + margin, margin + 52), "LOW BATTERY", 16, warn)
 
 	# Top-right: gates and lap timing
 	if drone.strike != null:
 		var s := drone.strike
-		_text(Vector2(size.x - margin, margin), "TARGETS %d / %d" % [s.destroyed, s.targets.size()], 18, orange, HORIZONTAL_ALIGNMENT_RIGHT)
-		_text(Vector2(size.x - margin, margin + 28), "DRONES  %d" % s.drones_left, 16, white, HORIZONTAL_ALIGNMENT_RIGHT)
-		_text(Vector2(size.x - margin, margin + 52), "SCORE  %d" % s.score, 16, cyan, HORIZONTAL_ALIGNMENT_RIGHT)
+		_text(Vector2(size.x - margins.y - margin, margin), "TARGETS %d / %d" % [s.destroyed, s.targets.size()], 18, orange, HORIZONTAL_ALIGNMENT_RIGHT)
+		_text(Vector2(size.x - margins.y - margin, margin + 28), "DRONES  %d" % s.drones_left, 16, white, HORIZONTAL_ALIGNMENT_RIGHT)
+		_text(Vector2(size.x - margins.y - margin, margin + 52), "SCORE  %d" % s.score, 16, cyan, HORIZONTAL_ALIGNMENT_RIGHT)
+	elif lessons != null and lessons.active:
+		_text(Vector2(size.x - margins.y - margin, margin), "FLYING SCHOOL", 18, orange, HORIZONTAL_ALIGNMENT_RIGHT)
+		_text(Vector2(size.x - margins.y - margin, margin + 28), "%d km/h" % roundi(drone.velocity.length() * 3.6), 16, white, HORIZONTAL_ALIGNMENT_RIGHT)
 	elif drone.world.free_roam:
 		var home := drone.position.distance_to(drone.world.spawn_position)
-		_text(Vector2(size.x - margin, margin), "FREE ROAM", 18, orange, HORIZONTAL_ALIGNMENT_RIGHT)
-		_text(Vector2(size.x - margin, margin + 28), "HOME  %d m" % roundi(home), 16, white, HORIZONTAL_ALIGNMENT_RIGHT)
-		_text(Vector2(size.x - margin, margin + 52), "%d km/h" % roundi(drone.velocity.length() * 3.6), 16, cyan, HORIZONTAL_ALIGNMENT_RIGHT)
+		_text(Vector2(size.x - margins.y - margin, margin), "FREE ROAM", 18, orange, HORIZONTAL_ALIGNMENT_RIGHT)
+		_text(Vector2(size.x - margins.y - margin, margin + 28), "HOME  %d m" % roundi(home), 16, white, HORIZONTAL_ALIGNMENT_RIGHT)
+		_text(Vector2(size.x - margins.y - margin, margin + 52), "%d km/h" % roundi(drone.velocity.length() * 3.6), 16, cyan, HORIZONTAL_ALIGNMENT_RIGHT)
 	else:
 		_draw_lap(margin, orange, white, cyan)
 
-	# Bottom-left: throttle bar, speed, altitude
+	if touch:
+		_text(Vector2(c.x, size.y - margin), "%d km/h    %d m" % [roundi(drone.velocity.length() * 3.6), roundi(drone.position.y)], 18, white, HORIZONTAL_ALIGNMENT_CENTER)
+	else:
+		_draw_bottom(margin, cyan, white, orange)
+
+	if not notice.is_empty():
+		# Below the crosshair in the lessons, where the card is at the top.
+		var drop := 0.2 if lessons != null and lessons.active else -0.28
+		_text(c + Vector2(0, minf(size.y, size.x) * drop), notice, 20, orange, HORIZONTAL_ALIGNMENT_CENTER)
+
+
+func _draw_bottom(margin: float, cyan: Color, white: Color, orange: Color) -> void:
+	# Left: throttle bar, speed, altitude
 	var bar_y := size.y - margin - 14
 	draw_rect(Rect2(margin, bar_y, 160, 10), Color(0.1, 0.15, 0.2, 0.6))
 	draw_rect(Rect2(margin, bar_y, 160 * drone.throttle_smooth, 10), cyan)
 	_text(Vector2(margin, bar_y - 26), "THR %3.0f%%   SPD %4.1f m/s   ALT %4.1f m" % [drone.throttle_smooth * 100.0, drone.velocity.length(), drone.position.y], 14, white)
-
-	# Bottom-right: link quality
-	_text(Vector2(size.x - margin, size.y - margin - 14), "RSSI 98%%   2.4G   %s" % ("WEBGL2" if OS.has_feature("web") else "NATIVE"), 14, cyan, HORIZONTAL_ALIGNMENT_RIGHT)
-
 	if drone.boost > 0.3:
 		_text(Vector2(margin, bar_y - 48), "BOOST", 16, orange)
-
-	if not notice.is_empty():
-		_text(c + Vector2(0, -minf(size.y, size.x) * 0.28), notice, 20, orange, HORIZONTAL_ALIGNMENT_CENTER)
+	# Right: link quality
+	_text(Vector2(size.x - margin, size.y - margin - 14), "RSSI 98%%   2.4G   %s" % ("WEBGL2" if OS.has_feature("web") else "NATIVE"), 14, cyan, HORIZONTAL_ALIGNMENT_RIGHT)
 
 
 func _draw_lap(margin: float, orange: Color, white: Color, cyan: Color) -> void:
 	var total := drone.gates.size()
-	_text(Vector2(size.x - margin, margin), "GATE %d / %d" % [drone.gate_index, total], 18, orange, HORIZONTAL_ALIGNMENT_RIGHT)
-	_text(Vector2(size.x - margin, margin + 28), "LAP   %s" % _fmt_time(drone.lap_time), 16, white, HORIZONTAL_ALIGNMENT_RIGHT)
+	_text(Vector2(size.x - margins.y - margin, margin), "GATE %d / %d" % [drone.gate_index, total], 18, orange, HORIZONTAL_ALIGNMENT_RIGHT)
+	_text(Vector2(size.x - margins.y - margin, margin + 28), "LAP   %s" % _fmt_time(drone.lap_time), 16, white, HORIZONTAL_ALIGNMENT_RIGHT)
 	var best := "--:--.-" if drone.best_time <= 0.0 else _fmt_time(drone.best_time)
-	_text(Vector2(size.x - margin, margin + 52), "BEST  " + best, 16, cyan, HORIZONTAL_ALIGNMENT_RIGHT)
+	_text(Vector2(size.x - margins.y - margin, margin + 52), "BEST  " + best, 16, cyan, HORIZONTAL_ALIGNMENT_RIGHT)
 
 
 func _text(pos: Vector2, text: String, font_size: int, color: Color, align: HorizontalAlignment = HORIZONTAL_ALIGNMENT_LEFT) -> void:
@@ -181,9 +198,9 @@ func _draw_targets(color: Color) -> void:
 	# Hull of the current drone, and incoming missiles.
 	var hull := drone.strike.hull
 	var hull_color := Color(0.25, 0.98, 0.88, 0.92) if hull > 40.0 else color
-	_text(Vector2(22, 104), "HULL", 16, hull_color)
-	draw_rect(Rect2(72, 92, 110, 12), Color(0.03, 0.06, 0.09, 0.7))
-	draw_rect(Rect2(72, 92, 110.0 * hull / 100.0, 12), hull_color)
+	_text(Vector2(margins.x + 22, 104), "HULL", 16, hull_color)
+	draw_rect(Rect2(margins.x + 72, 92, 110, 12), Color(0.03, 0.06, 0.09, 0.7))
+	draw_rect(Rect2(margins.x + 72, 92, 110.0 * hull / 100.0, 12), hull_color)
 	for m in drone.strike.missiles:
 		_draw_marker(m["node"].position, Color(1.0, 0.55, 0.15))
 		if fmod(Time.get_ticks_msec() / 1000.0, 0.4) < 0.25:

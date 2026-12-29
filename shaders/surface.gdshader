@@ -14,6 +14,10 @@ uniform float grime = 1.0;
 uniform float moss = 1.0;
 uniform float base_roughness = 0.9;
 uniform float metal = 0.0;
+uniform bool vol_on = false;
+uniform sampler3D light_vol : hint_default_white, repeat_disable, filter_linear;
+uniform vec3 vol_origin;
+uniform vec3 vol_size = vec3(1.0);
 
 varying vec3 world_pos;
 varying vec3 world_normal;
@@ -52,7 +56,11 @@ void fragment() {
 		}
 	}
 
-	vec3 col = texture(albedo_tex, uv).rgb * tint * COLOR.rgb;
+	vec3 col = texture(albedo_tex, uv).rgb;
+	// The same picture again, much larger, hides the repeats.
+	float broad = dot(texture(albedo_tex, uv.yx * 0.23 + 0.37).rgb, vec3(0.333));
+	col *= mix(1.0, broad / dot(textureLod(albedo_tex, uv, 9.0).rgb, vec3(0.333)), 0.45);
+	col *= tint * COLOR.rgb;
 	vec3 nm = texture(normal_tex, uv).xyz * 2.0 - 1.0;
 
 	// Large stains, rain streaks and moss creeping up from the ground.
@@ -71,8 +79,17 @@ void fragment() {
 	// Cheap ambient occlusion: ceilings and interiors get little sky light.
 	float shade = COLOR.a * mix(1.0, 0.45, smoothstep(0.3, 0.9, -n.y));
 	ALBEDO = col * mix(0.45, 1.0, shade);
+	if (vol_on) {
+		// Baked light, read a little in front of the wall.
+		vec2 l = texture(light_vol, (world_pos + n * 0.95 - vol_origin).xzy / vol_size.xzy).rg;
+		ALBEDO = col;
+		AO = 0.10 + 0.90 * pow(l.r, 0.72);
+		EMISSION = col * vec3(1.0, 0.93, 0.82) * (l.g * 0.85 + 0.022);
+	}
 	ROUGHNESS = base_roughness;
 	METALLIC = metal;
 	SPECULAR = 0.35;
+	// Bumps turn into sparkle far away, so they fade out.
+	nm.xy *= mix(1.0, 0.25, smoothstep(6.0, 45.0, length(VERTEX)));
 	NORMAL = normalize((VIEW_MATRIX * vec4(t * nm.x + b * nm.y + n * max(nm.z, 0.2), 0.0)).xyz);
 }

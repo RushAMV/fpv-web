@@ -13,6 +13,7 @@ uniform vec3 up_view = vec3(0.0, 1.0, 0.0);
 uniform float height = 1.0;
 uniform float blur = 1.0;
 uniform int taps = 12;
+uniform float grade = 0.0;
 
 float hash(vec2 p) {
 	return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
@@ -50,6 +51,18 @@ void fragment() {
 		weight += w;
 	}
 	vec3 col = sum / weight;
+	if (grade > 0.0) {
+		// Cheap body camera: little colour, hard contrast, milky burnt highlights.
+		float l = dot(col, vec3(0.30, 0.59, 0.11));
+		float fire = smoothstep(0.45, 0.75, col.r - col.b) * smoothstep(0.82, 1.0, col.r);
+		vec3 g = mix(vec3(l), col, mix(0.62, 1.0, fire)) * vec3(1.015, 1.0, 0.955);
+		// Late autumn: lush greens turn to straw.
+		float lush = max(g.g - max(g.r, g.b), 0.0);
+		g += vec3(0.42, -0.32, 0.02) * lush;
+		g = mix(g, g * g * (3.0 - 2.0 * g), 0.45);
+		g = mix(g, vec3(1.0, 0.995, 0.98), smoothstep(0.78, 1.05, l) * 0.5 * (1.0 - fire));
+		col = mix(col, g, grade);
+	}
 	col *= 1.0 - 0.75 * smoothstep(0.62, 1.05, r);
 	col += (hash(FRAGCOORD.xy * 0.7 + fract(TIME * 1.7) * 37.0) - 0.5) * 0.035;
 	COLOR = vec4(col, 1.0);

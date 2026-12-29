@@ -89,3 +89,21 @@ save("hit.wav", x, 0.8)
 save("missile_loop.wav", noise(RATE, lambda f: (f > 120) / (1 + (f / 1100) ** 1.5)) + 0.5 * np.sin(2 * np.pi * 140 * np.arange(RATE) / RATE), 0.8)
 t = np.arange(int(RATE * 0.09)) / RATE
 save("lock.wav", np.sin(2 * np.pi * 1850 * t) * np.minimum(1, t * 400) * np.minimum(1, (t[-1] - t) * 400), 0.5)
+
+# Lesson finished: two soft bell notes.
+t = np.arange(int(RATE * 0.55)) / RATE
+x = np.zeros_like(t)
+for at, f in ((0.0, 880), (0.11, 1318.5)):
+    u = np.maximum(t - at, 0)
+    x += (t >= at) * (np.sin(2 * np.pi * f * u) + 0.3 * np.sin(4 * np.pi * f * u)) * np.exp(-u * 9) * np.minimum(1, u * 300)
+save("ding.wav", x * np.minimum(1, (t[-1] - t) * 30), 0.6)
+
+# Video link cut off: a hard click, then stuttering digital hash that dies away.
+n = int(RATE * 0.95)
+t = np.arange(n) / RATE
+hold = np.repeat(rng.normal(size=n // 9 + 1), 9)[:n] * 0.5 + 0.4 * rng.normal(size=n)
+gate = np.repeat(rng.random(n // 1100 + 1) > 0.32, 1100)[:n]
+buzz = np.sign(np.sin(2 * np.pi * 118 * t)) * 0.35
+x = (hold + buzz) * (0.25 + 0.75 * gate) * np.exp(-t * 2.6) * np.minimum(1, (t[-1] - t) * 20)
+x[:500] += 2.5 * np.exp(-np.arange(500) / 90)
+save("signal_lost.wav", np.tanh(x), 0.55)

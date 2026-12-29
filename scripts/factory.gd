@@ -18,13 +18,33 @@ const HALL_B := [26.0, -10.0, 3, 7, 4]
 const RUIN_C := [-4.0, -88.0, 3, 3, 3]
 const SHED_D := [-34.0, 62.0, 9, 2, 2]
 
+# Ruined housing around the factory; see blocks.gd. Bites are collapsed parts, in the
+# block's own coordinates (x along it, y up, z across), with a radius.
+const HOUSING: Array[Dictionary] = [
+	{"at": Vector2(-66.5, -30.0), "turned": true, "bays": 8, "floors": 3, "stilts": true, "bites": [Vector4(36.0, 10.0, 0.0, 6.5)]},
+	{"at": Vector2(-98.0, 14.0), "bays": 8, "floors": 3, "bites": [Vector4(0.0, 9.0, 12.5, 6.0)]},
+	{"at": Vector2(-98.0, -52.0), "bays": 8, "floors": 4, "bites": [Vector4(36.0, 13.0, 12.5, 7.0)]},
+	{"at": Vector2(-101.0, -31.0), "turned": true, "bays": 8, "floors": 2, "bites": [Vector4(16.0, 6.0, 0.0, 5.0)]},
+	{"at": Vector2(56.0, -4.0), "turned": true, "bays": 8, "floors": 5, "stilts": true, "bites": [Vector4(0.0, 16.0, 12.5, 7.5)]},
+	{"at": Vector2(52.0, 40.0), "bays": 8, "floors": 3, "bites": [Vector4(36.0, 9.0, 0.0, 7.0)]},
+	{"at": Vector2(80.0, -14.0), "turned": true, "bays": 9, "floors": 3, "bites": [Vector4(20.0, 10.0, 12.5, 6.0)]},
+	{"at": Vector2(50.0, -78.0), "bays": 8, "floors": 3, "stilts": true, "bites": [Vector4(0.0, 10.0, 12.5, 6.5)]},
+	{"at": Vector2(-68.0, -76.0), "bays": 8, "floors": 4, "bites": [Vector4(18.0, 14.0, 12.5, 6.0)]},
+]
+# The renderer adds a shadowed sun after tone mapping, which looks much brighter.
+const SUN_SHADOWED := 0.70
+const SUN_PLAIN := 1.25
+const LIGHT_HEIGHT := 32  # metres covered by the baked light, one slice each
+
 # Terrain: a detailed patch (x/z) inside a coarse one, whose sizes must be whole cells.
-var map_rect := Rect2(-72.0, -96.0, 144.0, 176.0)
+var map_rect := Rect2(-104.0, -104.0, 208.0, 208.0)
 var map_cell: float = 1.0
 var far_rect := Rect2(-288.0, -304.0, 576.0, 592.0)
 var far_cell: float = 8.0
 var water_rect := Rect2(-65.0, -89.0, 130.0, 150.0)
-var depth_size := Vector2i(288, 352)
+var depth_size := Vector2i(312, 312)
+var town: bool = true  # housing, baked light and the bodycam look
+var exposure: float = 1.14
 
 var _rng := RandomNumberGenerator.new()
 var _noise := FastNoiseLite.new()
@@ -41,6 +61,13 @@ var _round_concrete: MeshKit
 var _round_brick: MeshKit
 var _round_rust: MeshKit
 var _glass: MeshKit
+var _light: Image  # baked sky light (R) and bounced sunlight (G), slices in a grid
+var _light_tex: ImageTexture3D
+var _eye: float = 1.0
+var _paved_at := Vector2.INF
+var _paved_last: float = 0.0
+var _lit: Array[ShaderMaterial] = []
+var _footprints: Array[Rect2] = []
 var _solids: Array[Rect2] = []  # footprints where nothing may grow
 
 
@@ -48,16 +75,20 @@ func _init() -> void:
 	spawn_position = Vector3(5.0, 0.35, 47.0)
 	spawn_yaw = 0.05
 	center = Vector2(0.0, -10.0)
-	flight_radius = 150.0
+	flight_radius = 165.0
 	water_level = WATER
 	_rng.seed = 2026
 	_noise.seed = 5
 	_noise.frequency = 1.0
 	_noise.fractal_octaves = 3
+	for spec in HOUSING:
+		_footprints.append(FpvBlocks.footprint(spec))
 
 
 func set_low_quality(enabled: bool) -> void:
 	super(enabled)
+	if town and _sun != null:
+		_sun.light_energy = SUN_PLAIN if enabled else SUN_SHADOWED
 	for g in _grass:
 		g.visible = not enabled
 	if _mirror != null:
@@ -68,7 +99,7 @@ func set_low_quality(enabled: bool) -> void:
 func ground_height(x: float, z: float) -> float:
 	var d := Vector2(x - center.x, z - center.y).length()
 	var n := _noise.get_noise_2d(x * 0.045, z * 0.045)
-	var hills := smoothstep(95.0, 190.0, d) * (20.0 + 16.0 * _noise.get_noise_2d(x * 0.009 + 40.0, z * 0.009))
+	var hills := smoothstep(128.0 if town else 95.0, 215.0 if town else 190.0, d) * (20.0 + 16.0 * _noise.get_noise_2d(x * 0.009 + 40.0, z * 0.009))
 	var h := (0.16 + 0.14 * n) * (1.0 - _paved(x, z)) + hills
 	if _inside_building(x, z, 1.0):
 		return 0.0
@@ -81,13 +112,29 @@ func ground_height(x: float, z: float) -> float:
 	return lerpf(h, -1.7, pond) if pond > 0.0 else h
 
 
-## 1 on the old concrete yard, 0 on grass.
+## 1 on the old concrete yard, 0 on grass. Asked several times in a row for each point.
 func _paved(x: float, z: float) -> float:
+	if x != _paved_at.x or z != _paved_at.y:
+		_paved_at = Vector2(x, z)
+		_paved_last = _find_paved(x, z)
+	return _paved_last
+
+
+func _find_paved(x: float, z: float) -> float:
 	var n := _noise.get_noise_2d(x * 0.05 + 70.0, z * 0.05) * 9.0
 	var road := smoothstep(9.0, 6.0, absf(x + 12.0 + n * 0.4) + maxf(absf(z + 2.0) - 58.0, 0.0))
 	var pad := smoothstep(9.0, 7.0, Vector2(x - spawn_position.x, z - 49.0).length() + n * 0.15)
 	var yard := smoothstep(12.0, 9.0, Vector2((x - 18.0) * 0.7, z + 26.0).length() + n)
-	return maxf(road, maxf(pad, yard))
+	var courts := 0.0
+	if town and _by_housing(x, z):
+		for r in _footprints:
+			var near := Vector2(maxf(r.position.x - x, x - r.end.x), maxf(r.position.y - z, z - r.end.y)).max(Vector2.ZERO).length()
+			courts = maxf(courts, smoothstep(8.5, 4.0, near + n * 0.35))
+	return maxf(maxf(road, courts), maxf(pad, yard))
+
+
+func _by_housing(x: float, z: float) -> bool:
+	return (absf(x) > 38.0 or z < -48.0) and map_rect.has_point(Vector2(x, z))
 
 
 func _halls() -> Array:
@@ -107,10 +154,36 @@ func _inside_building(x: float, z: float, margin: float) -> bool:
 	for b: Array in _halls():
 		if x > b[0] - margin and x < b[0] + b[2] * BAY + margin and z > b[1] - margin and z < b[1] + b[3] * BAY + margin:
 			return true
+	for r in _footprints:
+		if x > r.position.x - margin and x < r.end.x + margin and z > r.position.y - margin and z < r.end.y + margin:
+			return true
 	return false
 
 
-func _process(_delta: float) -> void:
+## Baked light at a point: x = sky, y = bounced sun.
+func light_at(p: Vector3) -> Vector2:
+	if _light == null:
+		return Vector2(1.0, 0.0)
+	var x := clampi(int(p.x - map_rect.position.x), 0, 207)
+	var z := clampi(int(p.z - map_rect.position.y), 0, 207)
+	var y := clampi(int(p.y), 0, LIGHT_HEIGHT - 1)
+	var c := _light.get_pixel(x + (y % 8) * 208, z + (y / 8) * 208)
+	return Vector2(c.r, c.g)
+
+
+## The camera opens up in dark rooms, so the windows burn out as on real footage.
+func _adapt(delta: float) -> void:
+	var cam := get_viewport().get_camera_3d()
+	if not town or cam == null:
+		return
+	var l := light_at(cam.global_position - cam.global_basis.z * 1.5)
+	var want := clampf(1.0 / (0.52 + 0.55 * l.x + 0.25 * l.y), 0.92, 1.95)
+	_eye = lerpf(_eye, want, 1.0 - exp(-delta * (5.0 if want < _eye else 2.4)))
+	_environment.tonemap_exposure = exposure * _eye
+
+
+func _process(delta: float) -> void:
+	_adapt(delta)
 	if low_quality or _mirror == null:
 		return
 	var cam := get_viewport().get_camera_3d()
@@ -136,6 +209,11 @@ func _build_environment() -> void:
 	var sky_mat := ShaderMaterial.new()
 	sky_mat.shader = load("res://shaders/cloud_sky.gdshader")
 	sky_mat.set_shader_parameter("noise_tex", _noise_tex)
+	if town:  # thin overcast, nearly burnt out
+		sky_mat.set_shader_parameter("zenith", Color(0.70, 0.76, 0.83))
+		sky_mat.set_shader_parameter("horizon", Color(0.95, 0.95, 0.94))
+		_load_light()
+		grade = 1.0
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	sky.radiance_size = Sky.RADIANCE_SIZE_128
@@ -146,7 +224,7 @@ func _build_environment() -> void:
 	_environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	_environment.ambient_light_energy = 0.85
 	_environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	_environment.tonemap_exposure = 1.14
+	_environment.tonemap_exposure = exposure
 	_environment.tonemap_white = 2.2
 	_environment.fog_enabled = true
 	_environment.fog_light_color = Color(0.72, 0.77, 0.82)
@@ -160,6 +238,11 @@ func _build_environment() -> void:
 	_sun.rotation_degrees = Vector3(-44.0, 38.0, 0.0)
 	_sun.light_color = Color(1.0, 0.95, 0.86)
 	_sun.light_energy = 1.55
+	if town:
+		_environment.fog_light_color = Color(0.84, 0.85, 0.85)
+		_environment.fog_density = 0.0016
+		_environment.ambient_light_energy = 0.88
+		_sun.light_energy = SUN_PLAIN if low_quality else SUN_SHADOWED
 	_sun.shadow_enabled = not low_quality
 	_sun.shadow_bias = 0.06
 	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
@@ -174,6 +257,7 @@ func _build_ground() -> void:
 	for pair: Array in [["grass_tex", "grass_ground.jpg"], ["dirt_tex", "dirt.jpg"], ["concrete_tex", "concrete.jpg"], ["concrete_n", "concrete_n.jpg"], ["dirt_n", "dirt_n.jpg"], ["noise_tex", "noise.png"]]:
 		mat.set_shader_parameter(pair[0], load("res://assets/tex/" + pair[1]))
 	mat.set_shader_parameter("water_level", WATER)
+	_use_light(mat)
 	_terrain_patch(map_rect, map_cell, Rect2(), mat)
 	_terrain_patch(far_rect, far_cell, map_rect, mat)
 	_build_water()
@@ -228,7 +312,8 @@ func _build_water() -> void:
 		for i in depth_size.x:
 			var x := map_rect.position.x + (i + 0.5) * map_rect.size.x / depth_size.x
 			var z := map_rect.position.y + (j + 0.5) * map_rect.size.y / depth_size.y
-			depth.set_pixel(i, j, Color(WATER - ground_height(x, z), 0, 0))
+			var dry := town and not water_rect.has_point(Vector2(x, z))
+			depth.set_pixel(i, j, Color(-0.1 if dry else WATER - ground_height(x, z), 0, 0))
 	_mirror = SubViewport.new()
 	_mirror.size = Vector2i(960, 540)
 	_mirror.msaa_3d = Viewport.MSAA_DISABLED
@@ -271,7 +356,31 @@ func _surface(tex: String, tile: float, params := {}) -> ShaderMaterial:
 	mat.set_shader_parameter("tile", tile)
 	for key: String in params:
 		mat.set_shader_parameter(key, params[key])
+	_use_light(mat)
 	return mat
+
+
+## Reads the light baked by tools/bake_light.py.
+func _load_light() -> void:
+	if not ResourceLoader.exists("res://assets/tex/light.png"):
+		return
+	_light = (load("res://assets/tex/light.png") as Texture2D).get_image()
+	if _light.is_compressed():
+		_light.decompress()
+	_light.convert(Image.FORMAT_RG8)
+	var slices: Array[Image] = []
+	for y in LIGHT_HEIGHT:
+		slices.append(_light.get_region(Rect2i((y % 8) * 208, (y / 8) * 208, 208, 208)))
+	_light_tex = ImageTexture3D.new()
+	_light_tex.create(Image.FORMAT_RG8, 208, 208, LIGHT_HEIGHT, false, slices)
+
+
+func _use_light(mat: ShaderMaterial) -> void:
+	if _light_tex != null:
+		mat.set_shader_parameter("light_vol", _light_tex)
+		mat.set_shader_parameter("vol_on", true)
+		mat.set_shader_parameter("vol_origin", Vector3(map_rect.position.x, 0.0, map_rect.position.y))
+		mat.set_shader_parameter("vol_size", Vector3(208.0, LIGHT_HEIGHT, 208.0))
 
 
 func _make_kits() -> void:
@@ -285,7 +394,7 @@ func _make_kits() -> void:
 
 
 func _commit_kits() -> void:
-	_concrete.commit(self, _surface("concrete", 4.2))
+	_concrete.commit(self, _surface("cast", 5.0) if town else _surface("concrete", 4.2))
 	_brick.commit(self, _surface("brick", 2.2, {"tint": Color(0.86, 0.80, 0.76)}))
 	_rust.commit(self, _surface("rust", 2.4, {"metal": 0.25, "base_roughness": 0.7}))
 	_round_concrete.commit(self, _surface("concrete", 4.0, {"use_uv": true, "tint": Color(1.05, 1.0, 0.92)}))
@@ -312,6 +421,7 @@ func _build_course() -> void:
 	_chimney(Vector3(66.0, 0.0, -44.0), 44.0, 3.2, 2.2)
 	_silos()
 	_gas_tank(Vector3(50.0, 0.0, -32.0))
+	_housing()
 	_pipes()
 	_mast(Vector3(-17.5, 0.0, -20.0), 27.0)
 	_small_props()
@@ -320,6 +430,93 @@ func _build_course() -> void:
 	_graffiti()
 	_race_gates()
 	_plants()
+
+
+func _housing() -> void:
+	var glass := StandardMaterial3D.new()
+	glass.albedo_color = Color(0.16, 0.18, 0.18, 0.55)
+	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass.metallic = 0.4
+	glass.roughness = 0.12
+	var blocks := FpvBlocks.new({
+		"plaster": _surface("plaster", 4.6, {"moss": 0.7}),
+		"stucco": _surface("stucco", 3.4, {"moss": 0.8}),
+		"cast": _surface("cast", 4.4, {"moss": 0.5}),
+		"wood": _surface("wood", 1.3, {"moss": 0.2, "tint": Color(0.92, 0.88, 0.80)}),
+		"brick": _surface("brick", 2.2, {"tint": Color(0.80, 0.76, 0.72)}),
+		"rust": _surface("rust", 2.0, {"tint": Color(0.80, 0.78, 0.76), "base_roughness": 0.75}),
+		"glass": glass,
+	}, 77)
+	for spec in HOUSING:
+		_solids.append(FpvBlocks.footprint(spec).grow(1.5))
+		blocks.build(self, spec)
+	_yard_walls()
+
+
+## Precast fence panels, sheet-iron lean-tos and pallets between the blocks.
+func _yard_walls() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 31
+	var iron := MeshKit.new()
+	var panels := MeshKit.new()
+	var timber := MeshKit.new()
+	for line: Array in [[Vector2(-84.0, -8.0), Vector2(-68.0, -8.0)], [Vector2(-60.0, 12.0), Vector2(-60.0, 40.0)], [Vector2(-98.0, 32.0), Vector2(-66.0, 32.0)],
+			[Vector2(72.0, 2.0), Vector2(72.0, 34.0)], [Vector2(50.0, -10.0), Vector2(74.0, -10.0)], [Vector2(48.0, -60.0), Vector2(84.0, -60.0)], [Vector2(-66.0, -57.0), Vector2(-48.0, -57.0)]]:
+		var a: Vector2 = line[0]
+		var b: Vector2 = line[1]
+		var dir := (b - a).normalized()
+		var yaw := Basis(Vector3.UP, -dir.angle())
+		for k in int(a.distance_to(b) / 2.5):
+			if rng.randf() < 0.17:
+				continue
+			var p := a + dir * (k + 0.5) * 2.5
+			var lean := yaw * Basis(Vector3.RIGHT, rng.randfn(0.0, 0.05) if rng.randf() < 0.9 else 0.5)
+			var v := rng.randf_range(0.8, 1.0)
+			panels.box(Vector3(p.x, 1.05, p.y), Vector3(2.4, 2.1, 0.10), Color(v, v, v * 0.96), lean)
+			for r in 3:
+				panels.box(Vector3(p.x, 0.45 + r * 0.65, p.y), Vector3(2.44, 0.09, 0.16), Color(v, v, v), lean, false)
+			panels.box(Vector3(p.x, 1.1, p.y) + yaw * Vector3(1.25, 0.0, 0.0), Vector3(0.18, 2.3, 0.2), Color(v, v, v), yaw)
+	# Lean-tos: posts under a sagging corrugated roof.
+	for spec: Array in [[Vector3(-70.5, 0.0, -20.0), 9.0, 0.0], [Vector3(-80.0, 0.0, 9.5), 10.0, PI * 0.5], [Vector3(75.0, 0.0, 14.0), 9.0, 0.0], [Vector3(68.0, 0.0, 36.5), 10.0, PI * 0.5], [Vector3(-52.0, 0.0, -58.5), 8.0, PI * 0.5]]:
+		var yaw := Basis(Vector3.UP, spec[2])
+		var at: Vector3 = spec[0]
+		var long: float = spec[1]
+		for z: float in [-0.5, 0.0, 0.5]:
+			for x: float in [-1.7, 1.7]:
+				timber.box(at + yaw * Vector3(x, 1.3, z * long), Vector3(0.14, 2.6, 0.14), Color(0.8, 0.8, 0.8), yaw)
+		for k in int(long / 0.95):
+			if rng.randf() < 0.12:
+				continue
+			var tilt := yaw * Basis(Vector3.BACK, 0.14 + rng.randfn(0.0, 0.03))
+			var c := at + yaw * Vector3(0.0, 2.7, (k + 0.5) * 0.95 - long * 0.5)
+			var tone := rng.randf_range(0.7, 1.15)
+			iron.box(c, Vector3(4.2, 0.03, 0.97), Color(tone, tone, tone), tilt)
+			for r in 6:
+				iron.box(c + tilt * Vector3(0.0, 0.03, -0.42 + r * 0.17), Vector3(4.2, 0.04, 0.06), Color(tone, tone, tone), tilt, false)
+	# Pallets, crates and loose timber.
+	for i in 70:
+		var r: Rect2 = _footprints[i % _footprints.size()].grow(rng.randf_range(2.0, 5.0))
+		var p := r.position + Vector2(rng.randf(), 0.0) * r.size if i % 2 == 0 else r.position + Vector2(0.0, rng.randf()) * r.size
+		if _inside_building(p.x, p.y, 1.0) or not _off_solid(p):
+			continue
+		var g := ground_height(p.x, p.y)
+		var yaw := Basis(Vector3.UP, rng.randf() * TAU)
+		if i % 3 == 0:
+			var s := rng.randf_range(0.7, 1.2)
+			timber.box(Vector3(p.x, g + s * 0.5, p.y), Vector3(s * 1.3, s, s), Color(0.9, 0.85, 0.8), yaw)
+		else:
+			for k in 6:
+				timber.box(Vector3(p.x, g + 0.05 + 0.04 * k, p.y) + yaw * Vector3(rng.randf_range(-0.6, 0.6), 0.0, 0.0), Vector3(0.16, 0.05, rng.randf_range(1.2, 2.8)), Color(0.85, 0.8, 0.75), yaw * Basis(Vector3.UP, rng.randfn(0.0, 0.5)), false)
+	panels.commit(self, _surface("stucco", 3.0, {"tint": Color(0.80, 0.84, 0.76)}))
+	iron.commit(self, _surface("rust", 2.4, {"tint": Color(0.86, 0.86, 0.86), "metal": 0.2, "base_roughness": 0.6}))
+	timber.commit(self, _surface("wood", 1.3))
+
+
+func _off_solid(p: Vector2) -> bool:
+	for r in _solids:
+		if r.grow(-1.4).has_point(p):
+			return false
+	return true
 
 
 ## A gutted concrete-frame hall: columns, floor slabs with holes, window bands.
@@ -712,7 +909,7 @@ func _plants() -> void:
 	# Forest belt on the hills, scenery only: no shadows, no mirror image.
 	for i in 330:
 		var a := _rng.randf() * TAU
-		var d := _rng.randf_range(100.0, 185.0)
+		var d := _rng.randf_range(136.0, 205.0) if town else _rng.randf_range(100.0, 185.0)
 		var p := center + Vector2(cos(a), sin(a)) * d
 		if map_rect.grow(-2.0).has_point(p):
 			continue

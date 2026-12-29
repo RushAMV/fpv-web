@@ -1,4 +1,4 @@
-# FPV // WEB — Godot 4 Browser Drone Simulator
+# RUSHWING — FPV drone game (Godot 4: desktop, mobile, browser)
 
 A self-contained FPV quadcopter prototype built specifically for **Godot 4 WebGL2**
 on **desktop and mobile browsers**. All geometry and audio are generated locally,
@@ -28,7 +28,7 @@ so the exported web build is small and loads fast.
 | Boost | `Shift` | RB | — |
 | Camera tilt | — | D-pad up/down | — |
 | Start / pause | click / `ESC` | Start | tap |
-| Reset drone | `R` | Back | "Reset Drone" button |
+| Reset drone | `R` | Back | "RESTART" in the pause menu |
 | Toggle analog static | `H` | — | — |
 
 Click **CLICK TO FLY** to arm, unlock the pointer (desktop), and enable audio.
@@ -46,14 +46,21 @@ need one click or key press before they allow sound.
 The menu switches between three maps: **FACTORY** (abandoned plant with halls, chimneys you
 can dive, silos, pipes and a pond) **FREE ROAM** (an open valley
 with a lake, canyon, village, viaduct and wind turbines; no gates or battery limit) and
-**TRAINING** (open field). **PHYSICS SETTINGS**
+**TRAINING** (open field). **SETTINGS** in the menu lists all
+controls and holds the flight mode, picture quality and **PHYSICS**, which
 has live sliders for gravity, air density, prop load, drag, rates, camera tilt and
-motion blur.
+motion blur; changes apply at once and **SAVE** keeps them.
 
 **MODE: KAMIKAZE** works on every map: destroy 8 unmanned targets (tanks, gun trucks,
 cars with mounted guns, a missile launcher, fuel depots) with 8 one-way drones. They
 stay parked but shoot back, so keep moving and use cover. `G` or controller X detonates early, burning
 fuel takes out its neighbours, and unused drones give bonus points.
+
+**FLYING LESSONS** in the menu teaches the controls in ten short steps on an open field:
+climb, hover, sink, turn, stop in a circle, slide sideways, gates, boost and landing. Each
+step ends when you have done it, a looping animation shows
+the move with the keys, mouse or sticks that cause it, a crash only repeats
+the current step, and `N` / D-pad right skips one.
 
 Fly through the **cyan** gate; the on-screen marker points to the next one.
 
@@ -117,12 +124,15 @@ if export templates are installed).
 - `scripts/world.gd` — base map and the simple training course
 - `scripts/factory.gd` — the abandoned factory map; `scripts/mesh_kit.gd` — its geometry builder
 - `scripts/valley.gd` — the free roam valley, built from the same parts
+- `scripts/lessons.gd` — the flying lessons; `scripts/lesson_card.gd` — their animated
+  instructions; `scripts/school.gd` — their practice field
 - `scripts/strike.gd` — kamikaze mode: targets, enemy fire, scoring, explosions, hit camera
 - `scripts/vehicles.gd` — models and weapons of the kamikaze targets
 - `scripts/lens.gd` + `shaders/fpv_lens.gdshader` — fisheye, motion blur, vignette, grain
-- `scripts/hud.gd` — menus, analog FX, quality tiers, touch sticks
+- `scripts/hud.gd` — menus, analog FX, quality tiers, settings
+- `scripts/pad_diagram.gd` — labelled controller drawing in the settings
 - `scripts/osd.gd` — vector OSD drawing, artificial horizon, notices
-- `scripts/touch_stick.gd` — on-screen virtual gimbal stick
+- `scripts/touch_controls.gd` — thumb sticks and buttons for phones; `scripts/touch_diagram.gd` — their settings picture
 - `shaders/analog_fx.gdshader` — scanlines/static/vignette analog feed look
 - `tools/make_sounds.py`, `tools/make_textures.py` — regenerate everything in `assets` (needs numpy, Pillow)
 

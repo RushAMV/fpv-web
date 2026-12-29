@@ -12,7 +12,8 @@ const TARGETS := 8
 const DRONES := 8
 const BLAST := 3.2  # metres from the hull that still count as a hit
 const FUEL_BLAST := 11.0  # burning fuel takes neighbours with it
-const HIT_SPEED := 4.0
+const HIT_SPEED := 2.2  # the wires in front set it off at a touch
+const BLIND := 0.55  # seconds without a picture before the blast is shown
 const DRONE_BONUS := 50
 
 const GUN_RANGE := 75.0
@@ -48,6 +49,8 @@ var _flash: OmniLight3D
 var _shake: float = 0.0
 var _view: Transform3D
 var _watching: bool = false
+var _pending: Array[Callable] = []  # effects held back until the picture returns
+var _pending_in: float = 0.0
 
 
 func _ready() -> void:
@@ -110,6 +113,7 @@ func begin(p_world: FpvWorld) -> void:
 
 func stop() -> void:
 	_run += 1
+	_pending.clear()
 	active = false
 	_watching = false
 	targets.clear()
@@ -206,6 +210,13 @@ func _process(delta: float) -> void:
 	_flash.light_energy = maxf(0.0, _flash.light_energy - delta * 34.0)
 	if not active or drone == null:
 		return
+	if not _pending.is_empty():
+		_pending_in -= delta
+		if _pending_in <= 0.0:
+			var now := _pending
+			_pending = []
+			for effect in now:
+				effect.call()
 	if _watching:
 		_shake = maxf(0.0, _shake - delta * 1.1)
 		var wobble := Vector3(sin(Time.get_ticks_msec() * 0.061), sin(Time.get_ticks_msec() * 0.083), 0.0) * _shake * 0.25
@@ -460,11 +471,14 @@ func detonate(at: Vector3, heading: Vector3) -> int:
 			_destroy(t)
 			if t["kind"] == "FUEL":
 				blasts.append([t["node"].position + Vector3.UP, FUEL_BLAST])
-	_explosion(at, 1.0 + 0.5 * mini(last_hits, 2))
-	_boom.pitch_scale = _rng.randf_range(0.9, 1.08)
-	_boom.play()
-	_flash.position = at + Vector3.UP * 1.5
-	_flash.light_energy = 16.0
+	_pending_in = BLIND
+	_pending.append(func() -> void:
+		_explosion(at, 1.0 + 0.5 * mini(last_hits, 2))
+		_boom.pitch_scale = _rng.randf_range(0.9, 1.08)
+		_boom.play()
+		_flash.position = at + Vector3.UP * 1.5
+		_flash.light_energy = 16.0
+		_shake = 1.0)
 	_watch(at, heading)
 	return last_hits
 
@@ -498,8 +512,10 @@ func _destroy(t: Dictionary) -> void:
 		mesh.material_override = _burnt
 	node.rotate_object_local(Vector3.BACK, _rng.randf_range(-0.16, 0.16))
 	node.position.y -= 0.12
-	_explosion(node.position + Vector3.UP, 1.6 if t["kind"] == "FUEL" else 1.15)
-	_smoke_column(node.position + Vector3.UP * 1.2)
+	var place := node.position
+	_pending.append(func() -> void:
+		_explosion(place + Vector3.UP, 1.6 if t["kind"] == "FUEL" else 1.15)
+		_smoke_column(place + Vector3.UP * 1.2))
 
 
 ## Outside view of the hit, from where the drone came, kept out of walls.
@@ -515,7 +531,7 @@ func _watch(at: Vector3, heading: Vector3) -> void:
 	eye.y = maxf(eye.y, world.ground_height(eye.x, eye.z) + 2.0)
 	_view = Transform3D(Basis.IDENTITY, eye).looking_at(focus, Vector3.UP)
 	drone.camera.rotation = Vector3.ZERO
-	_shake = 1.0
+	_shake = 0.0
 	_watching = true
 
 

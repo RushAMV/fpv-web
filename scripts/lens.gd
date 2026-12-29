@@ -7,6 +7,8 @@ const FISHEYE := 0.6
 const SHUTTER := 0.014  # seconds the virtual shutter stays open
 
 var drone: FpvDrone
+var fuse: FpvFuse
+var signal_loss: FpvSignalLoss
 var _rect: ColorRect
 var _mat: ShaderMaterial
 var _last: Transform3D
@@ -24,6 +26,11 @@ func _ready() -> void:
 	_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_rect.material = _mat
 	add_child(_rect)
+	fuse = FpvFuse.new()
+	fuse.visible = false
+	add_child(fuse)
+	signal_loss = FpvSignalLoss.new()
+	add_child(signal_loss)
 
 
 func set_low_quality(enabled: bool) -> void:
@@ -33,6 +40,9 @@ func set_low_quality(enabled: bool) -> void:
 func _process(delta: float) -> void:
 	if drone == null or drone.camera == null:
 		return
+	fuse.drone = drone
+	fuse.visible = drone.strike != null and not drone.crashed_state
+	_mat.set_shader_parameter("grade", drone.world.grade)
 	var now := drone.camera.global_transform
 	_mat.set_shader_parameter("tan_half", _tan_half())
 	# A jump (reset) or a stalled frame must not smear the whole screen.

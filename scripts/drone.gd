@@ -178,11 +178,16 @@ func respawn() -> void:
 		reset()
 		return
 	var spot: Vector4 = _safe_spots[0]
+	place(Vector3(spot.x, spot.y, spot.z), spot.w)
+
+
+## A fresh drone at a given spot.
+func place(at: Vector3, yaw_angle: float) -> void:
 	reset()
-	position = Vector3(spot.x, spot.y, spot.z)
+	position = at
 	_prev_pos = position
-	orientation = Quaternion(Vector3.UP, spot.w)
-	_look = Vector2(spot.w, 0.0)
+	orientation = Quaternion(Vector3.UP, yaw_angle)
+	_look = Vector2(yaw_angle, 0.0)
 	quaternion = orientation
 
 

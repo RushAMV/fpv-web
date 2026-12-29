@@ -4,6 +4,8 @@ extends RefCounted
 ## Collects many simple shapes into one mesh and one static body per material, which
 ## keeps draw calls low enough for browsers.
 
+const BOX_UVS: PackedVector2Array = [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1), Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1), Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1), Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1), Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1), Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]
+
 var _verts := PackedVector3Array()
 var _normals := PackedVector3Array()
 var _colors := PackedColorArray()
@@ -14,18 +16,27 @@ var _shapes := {}
 
 
 func box(center: Vector3, size: Vector3, color := Color.WHITE, basis := Basis.IDENTITY, solid := true) -> void:
-	var h := size * 0.5
-	for axis in 3:
-		for s: float in [-1.0, 1.0]:
-			var n := Vector3.ZERO
-			n[axis] = s
-			var u := Vector3.ZERO
-			u[(axis + 1) % 3] = 1.0
-			var v := n.cross(u)
-			var c := center + basis * (n * h)
-			var du := basis * (u * h)
-			var dv := basis * (v * h)
-			_quad([c - du - dv, c - du + dv, c + du + dv, c + du - dv], basis * n, color)
+	# Written out flat: maps are made of tens of thousands of these.
+	var x := basis.x * size.x * 0.5
+	var y := basis.y * size.y * 0.5
+	var z := basis.z * size.z * 0.5
+	var a := center - x - y - z
+	var b := center + x - y - z
+	var c := center + x + y - z
+	var d := center - x + y - z
+	var e := center - x - y + z
+	var f := center + x - y + z
+	var g := center + x + y + z
+	var h := center - x + y + z
+	var i := _verts.size()
+	_verts.append_array(PackedVector3Array([a, d, h, e, b, f, g, c, a, e, f, b, d, c, g, h, a, b, c, d, e, h, g, f]))
+	var nx := basis.x
+	var ny := basis.y
+	var nz := basis.z
+	_normals.append_array(PackedVector3Array([-nx, -nx, -nx, -nx, nx, nx, nx, nx, -ny, -ny, -ny, -ny, ny, ny, ny, ny, -nz, -nz, -nz, -nz, nz, nz, nz, nz]))
+	_colors.append_array(PackedColorArray([color, color, color, color, color, color, color, color, color, color, color, color, color, color, color, color, color, color, color, color, color, color, color, color]))
+	_uvs.append_array(BOX_UVS)
+	_indices.append_array(PackedInt32Array([i, i + 1, i + 2, i, i + 2, i + 3, i + 4, i + 5, i + 6, i + 4, i + 6, i + 7, i + 8, i + 9, i + 10, i + 8, i + 10, i + 11, i + 12, i + 13, i + 14, i + 12, i + 14, i + 15, i + 16, i + 17, i + 18, i + 16, i + 18, i + 19, i + 20, i + 21, i + 22, i + 20, i + 22, i + 23]))
 	if solid:
 		var key := "b%s" % size.snapped(Vector3.ONE * 0.001)
 		if not _shapes.has(key):

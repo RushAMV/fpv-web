@@ -13,6 +13,7 @@ var spawn_yaw: float = 0.0
 var center := Vector2(0.0, -20.0)
 var flight_radius: float = 140.0
 var water_level: float = -1000.0
+var grade: float = 0.0  # bodycam colours: faded, contrasty, blown highlights
 var free_roam: bool = false  # no gates, laps or battery drain
 
 var _gate_rings: Array[MeshInstance3D] = []
@@ -26,6 +27,11 @@ var _sun: DirectionalLight3D
 
 func ground_height(_x: float, _z: float) -> float:
 	return 0.0
+
+
+## Baked light at a point: x = sky, y = bounced sun. Plain maps are lit everywhere.
+func light_at(_p: Vector3) -> Vector2:
+	return Vector2(1.0, 0.0)
 
 
 func set_low_quality(enabled: bool) -> void:

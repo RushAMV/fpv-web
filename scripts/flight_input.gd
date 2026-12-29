@@ -31,6 +31,8 @@ var _mouse_look: Vector2 = Vector2.ZERO
 
 var touch_left: Vector2 = Vector2.ZERO
 var touch_right: Vector2 = Vector2.ZERO
+var touch_boost: bool = false
+var touch_used: bool = false  # playing on a touchscreen
 
 var pad: int = -1  # controller in use, -1 = none
 var pad_used: bool = false  # true while the controller is the last thing touched
@@ -88,6 +90,8 @@ func is_radio() -> bool:
 func rumble(weak: float, strong: float, seconds: float) -> void:
 	if pad >= 0 and pad_used:
 		Input.start_joy_vibration(pad, weak, strong, seconds)
+	elif touch_used and maxf(weak, strong) > 0.3:
+		Input.vibrate_handheld(int(seconds * 400.0))
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -139,7 +143,7 @@ func poll(delta: float, angle_mode: bool, easy := false) -> void:
 	# In ACRO the keyboard throttle stays where you leave it, like a real throttle stick.
 	_key_throttle = 0.0 if angle_mode else clampf(_key_throttle + kb_climb * KEY_THROTTLE_RATE * delta, 0.0, 1.0)
 
-	boost = keyboard_enabled and Input.is_key_pressed(KEY_SHIFT)
+	boost = touch_boost or (keyboard_enabled and Input.is_key_pressed(KEY_SHIFT))
 	if pad >= 0 and not is_radio():
 		boost = boost or Input.is_joy_button_pressed(pad, JOY_BUTTON_RIGHT_SHOULDER)
 

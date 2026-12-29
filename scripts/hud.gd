@@ -1,7 +1,7 @@
 class_name FpvHud
 extends CanvasLayer
 
-## OSD, analog feed overlay, start/pause menus, and mobile virtual sticks.
+## OSD, analog feed overlay, start/pause menus, and the touch controls.
 
 signal flight_started()
 signal flight_paused()
@@ -10,10 +10,22 @@ signal mode_toggled()
 signal quality_changed(quality: int)
 signal map_toggled()
 signal kamikaze_toggled()
-signal stick_left_changed(value: Vector2)
-signal stick_right_changed(value: Vector2)
+signal lessons_toggled()
 
 const SETTINGS_PATH := "user://settings.cfg"
+const CONTROLS := [
+	["Lean / move", "W  A  S  D"],
+	["Turn", "Mouse  or  Q / E"],
+	["Aim up / down", "Mouse"],
+	["Climb / sink", "Space / C"],
+	["Boost", "Shift"],
+	["Detonate (kamikaze)", "G"],
+	["Flight mode", "F"],
+	["Restart", "R"],
+	["Pause", "Esc"],
+	["Skip a lesson", "N"],
+	["Analog static", "H"],
+]
 
 var drone: FpvDrone
 var quality: int = 0  # 0 = High, 1 = Mobile
@@ -29,25 +41,42 @@ var _pause_subtitle: Label
 var _pause_button: Button
 var _map_buttons: Array[Button] = []
 var _mode_buttons: Array[Button] = []
+var _lesson_buttons: Array[Button] = []
+var _diagrams: Array[FpvPadDiagram] = []
+var _flight_buttons: Array[Button] = []
+var _quality_buttons: Array[Button] = []
+var lessons: FpvLessons
+var _card: FpvLessonCard
 var _physics_panel: PanelContainer
 var _sliders := {}
+var _physics_defaults := {}
+var _save_button: Button
 var _static_on: bool = false
 var _static_left: float = 0.0
 var _settings := ConfigFile.new()
-var stick_left: TouchStick
-var stick_right: TouchStick
+var touch: FpvTouchControls
 
 
 func _ready() -> void:
 	_build_analog_fx()
 	_build_osd()
-	_build_sticks()
+	touch = FpvTouchControls.new()
+	touch.name = "TouchControls"
+	touch.set_anchors_preset(Control.PRESET_FULL_RECT)
+	touch.visible = false
+	add_child(touch)
+	_card = FpvLessonCard.new()
+	_card.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(_card)
 	_build_overlays()
 	set_quality(quality)
 
 
 func set_drone(p_drone: FpvDrone, lens: FpvLens) -> void:
 	drone = p_drone
+	touch.control = drone.control
+	for diagram in _diagrams:
+		diagram.drone = drone
 	osd.lens = lens
 	osd.set_drone(drone)
 	_build_physics_panel()
@@ -61,6 +90,26 @@ func set_map_name(map_name: String) -> void:
 func set_mode_name(kamikaze: bool) -> void:
 	for button in _mode_buttons:
 		button.text = "MODE: " + ("KAMIKAZE" if kamikaze else "NORMAL")
+
+
+func set_lessons(p_lessons: FpvLessons) -> void:
+	lessons = p_lessons
+	osd.lessons = lessons
+	_card.lessons = lessons
+	touch.lessons = lessons
+	update_lesson_buttons()
+
+
+## New pilots are pointed at the lessons until they have finished them once.
+func update_lesson_buttons() -> void:
+	var text := "FLYING LESSONS" if _settings.get_value("lessons", "done", false) else "NEW HERE?  START WITH THE FLYING LESSONS"
+	for button in _lesson_buttons:
+		button.text = "LEAVE THE LESSONS" if lessons.active else text
+
+
+func keep_lessons_done() -> void:
+	_settings.set_value("lessons", "done", true)
+	_settings.save(SETTINGS_PATH)
 
 
 func focus_mode_button() -> void:
@@ -90,6 +139,11 @@ func flash_static(seconds: float) -> void:
 
 
 func _process(delta: float) -> void:
+	osd.visible = not is_menu_open() and not (osd.lens != null and osd.lens.signal_loss.is_dead)
+	touch.visible = touch_mode and not is_menu_open() and not drone.control.pad_used
+	touch.kamikaze = drone.strike != null
+	_update_margins()
+	_card.visible = lessons != null and lessons.active and not lessons.is_finished and not is_menu_open()
 	_static_left = maxf(0.0, _static_left - delta)
 	analog_fx.visible = _static_on or _static_left > 0.0
 	(analog_fx.material as ShaderMaterial).set_shader_parameter("static_amount", 0.45 if _static_left > 0.0 else 0.055)
@@ -97,19 +151,45 @@ func _process(delta: float) -> void:
 
 func set_quality(q: int) -> void:
 	quality = clampi(q, 0, 1)
-	if stick_left != null and stick_right != null:
-		var show_sticks := touch_mode or quality == 1
-		stick_left.visible = show_sticks
-		stick_right.visible = show_sticks
+	for button in _quality_buttons:
+		button.text = "QUALITY: " + ("LOW" if quality == 1 else "HIGH")
 	quality_changed.emit(quality)
 
 
 func set_touch_mode(enabled: bool) -> void:
 	touch_mode = enabled
-	set_quality(quality)
+	osd.touch = enabled
+	_set_action_text(_start_button, _start_button.text)
+	_set_action_text(_pause_button, _pause_button.text)
+	for menu: Control in [start_overlay, pause_overlay]:
+		menu.find_child("KeyboardTab", true, false).visible = not enabled
+		menu.find_child("TouchTab", true, false).visible = enabled
+		menu.find_child("BackTab", true, false).visible = enabled
+		menu.find_child("BackButton", true, false).visible = not enabled
+		# Fingers need bigger buttons.
+		for button: Button in menu.find_children("*", "Button", true, false):
+			button.custom_minimum_size.y = maxf(button.custom_minimum_size.y, 58.0) if enabled else button.get_meta("height", 36.0)
+
+
+func _set_action_text(button: Button, text: String) -> void:
+	button.text = text.replace("CLICK", "TAP") if touch_mode else text.replace("TAP", "CLICK")
+
+
+## Keeps the corners clear of a notch or rounded screen edges.
+func _update_margins() -> void:
+	if not OS.has_feature("mobile"):
+		return
+	var safe := DisplayServer.get_display_safe_area()
+	var whole := DisplayServer.window_get_size()
+	if whole.x <= 0:
+		return
+	var zoom := osd.size.x / float(whole.x)
+	osd.margins = Vector2(maxf(safe.position.x, 0.0), maxf(whole.x - safe.end.x, 0.0)) * zoom
+	touch.margins = osd.margins
 
 
 func show_start(show: bool) -> void:
+	_show_settings(start_overlay, false)
 	start_overlay.visible = show
 	if show:
 		_start_button.grab_focus()  # so a controller can work the menu
@@ -119,6 +199,7 @@ func show_start(show: bool) -> void:
 
 
 func show_pause(show: bool) -> void:
+	_show_settings(pause_overlay, false)
 	pause_overlay.visible = show
 	if not show and _physics_panel != null:
 		_physics_panel.visible = false
@@ -130,7 +211,7 @@ func show_pause(show: bool) -> void:
 func set_pause_text(title: String, subtitle: String, button_text: String) -> void:
 	_pause_title.text = title
 	_pause_subtitle.text = subtitle
-	_pause_button.text = button_text
+	_set_action_text(_pause_button, button_text)
 
 
 func is_menu_open() -> bool:
@@ -165,33 +246,12 @@ func _build_osd() -> void:
 	add_child(osd)
 
 
-func _build_sticks() -> void:
-	stick_left = TouchStick.new()
-	stick_left.name = "StickLeft"
-	stick_left.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	stick_left.offset_left = 24
-	stick_left.offset_top = -250
-	stick_left.offset_right = 244
-	stick_left.offset_bottom = -20
-	stick_left.vector_changed.connect(func(v: Vector2): stick_left_changed.emit(v))
-	add_child(stick_left)
-
-	stick_right = TouchStick.new()
-	stick_right.name = "StickRight"
-	stick_right.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	stick_right.offset_left = -244
-	stick_right.offset_top = -250
-	stick_right.offset_right = -24
-	stick_right.offset_bottom = -20
-	stick_right.vector_changed.connect(func(v: Vector2): stick_right_changed.emit(v))
-	add_child(stick_right)
-
-
 func _build_overlays() -> void:
-	start_overlay = _make_menu("FPV // WEB", "Godot 4 WebGL2 Drone Simulator", "CLICK TO FLY")
+	start_overlay = _make_menu("RUSHWING", "FPV drone flying", "CLICK TO FLY")
 	start_overlay.name = "StartOverlay"
 	add_child(start_overlay)
 	_start_button = start_overlay.find_child("StartButton", true, false) as Button
+	start_overlay.find_child("RestartButton", true, false).visible = false
 
 	pause_overlay = _make_menu("PAUSED", "Pointer lock released", "CLICK TO RESUME")
 	pause_overlay.name = "PauseOverlay"
@@ -215,10 +275,11 @@ func _make_menu(title: String, subtitle: String, button_text: String) -> Control
 
 	var box := VBoxContainer.new()
 	box.set_anchors_preset(Control.PRESET_CENTER)
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
 	box.offset_left = -320
 	box.offset_right = 320
-	box.offset_top = -275
-	box.offset_bottom = 275
+	box.offset_top = -290
+	box.offset_bottom = 290
 	box.add_theme_constant_override("separation", 14)
 	root.add_child(box)
 
@@ -229,71 +290,146 @@ func _make_menu(title: String, subtitle: String, button_text: String) -> Control
 	subtitle_label.name = "Subtitle"
 	box.add_child(subtitle_label)
 
-	var help := _label(
-		"W / S = lean forward / back    A / D = lean left / right    MOUSE = turn and aim up / down\n"
-		+ "SPACE / C = climb / sink    SHIFT = boost    Let go to brake and hover\n"
-		+ "Controller: left stick = climb + turn    right stick = lean    RB = boost\n"
-		+ "F / Y = controls: ANGLE (real drone, self-levels), ACRO (expert), EASY (no tilting)\n"
-		+ "R / BACK = restart    ESC / START = pause    H = analog static\n"
-		+ "Race: fly through the CYAN gates.    Free roam: go anywhere.\n"
-		+ "Kamikaze: put the crosshair on a target and fly into it. They shoot back, so keep moving\n"
-		+ "and use cover. G / X = detonate early.",
-		14,
-		Color(0.65, 0.74, 0.82)
-	)
-	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	box.add_child(help)
-
 	var start_btn := Button.new()
 	start_btn.name = "StartButton"
 	start_btn.text = button_text
 	start_btn.custom_minimum_size = Vector2(260, 54)
+	start_btn.set_meta("height", 54.0)
 	start_btn.pressed.connect(func(): flight_started.emit())
 	box.add_child(start_btn)
 
+	var lesson_btn := Button.new()
+	lesson_btn.custom_minimum_size.y = 40
+	lesson_btn.set_meta("height", 40.0)
+	lesson_btn.pressed.connect(func(): lessons_toggled.emit())
+	box.add_child(lesson_btn)
+	_lesson_buttons.append(lesson_btn)
+
+	var row := _button_row(box)
+	_map_buttons.append(_button(row, "", func(): map_toggled.emit()))
+	_mode_buttons.append(_button(row, "", func(): kamikaze_toggled.emit()))
+	_button(row, "RESTART", func(): reset_requested.emit()).name = "RestartButton"
+	_button(row, "SETTINGS", open_settings).name = "SettingsButton"
+
+	box.name = "MenuPage"
+	root.add_child(_make_settings_page())
+	return root
+
+
+func _button_row(parent: Control) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 12)
-	box.add_child(row)
+	parent.add_child(row)
+	return row
 
-	var high_btn := Button.new()
-	high_btn.text = "Quality: HIGH"
-	high_btn.pressed.connect(func(): set_quality(0))
-	row.add_child(high_btn)
 
-	var mobile_btn := Button.new()
-	mobile_btn.text = "Quality: MOBILE"
-	mobile_btn.pressed.connect(func(): set_quality(1))
-	row.add_child(mobile_btn)
+func _button(parent: Control, text: String, action: Callable) -> Button:
+	var button := Button.new()
+	button.text = text
+	button.custom_minimum_size.y = 36
+	button.pressed.connect(action)
+	parent.add_child(button)
+	return button
 
-	var mode_btn := Button.new()
-	mode_btn.text = "CONTROLS (F)"
-	mode_btn.pressed.connect(func(): mode_toggled.emit())
-	row.add_child(mode_btn)
 
-	var reset_btn := Button.new()
-	reset_btn.text = "Reset Drone"
-	reset_btn.pressed.connect(func(): reset_requested.emit())
-	row.add_child(reset_btn)
+## Controls, flight mode, picture quality and physics, kept off the main menu.
+func _make_settings_page() -> Control:
+	var page := VBoxContainer.new()
+	page.name = "SettingsPage"
+	page.set_anchors_preset(Control.PRESET_CENTER)
+	page.offset_left = -400
+	page.offset_right = 400
+	page.offset_top = -340
+	page.offset_bottom = 340
+	page.alignment = BoxContainer.ALIGNMENT_CENTER
+	page.add_theme_constant_override("separation", 12)
+	page.visible = false
+	page.add_child(_label("SETTINGS", 28, Color(0.16, 0.92, 0.85)))
 
-	var row2 := HBoxContainer.new()
-	row2.alignment = BoxContainer.ALIGNMENT_CENTER
-	row2.add_theme_constant_override("separation", 12)
-	box.add_child(row2)
-	var map_btn := Button.new()
-	map_btn.pressed.connect(func(): map_toggled.emit())
-	row2.add_child(map_btn)
-	_map_buttons.append(map_btn)
-	var kamikaze_btn := Button.new()
-	kamikaze_btn.pressed.connect(func(): kamikaze_toggled.emit())
-	row2.add_child(kamikaze_btn)
-	_mode_buttons.append(kamikaze_btn)
-	var physics_btn := Button.new()
-	physics_btn.text = "PHYSICS SETTINGS"
-	physics_btn.pressed.connect(_toggle_physics_panel)
-	row2.add_child(physics_btn)
+	var row := _button_row(page)
+	_flight_buttons.append(_button(row, "", func(): mode_toggled.emit()))
+	_quality_buttons.append(_button(row, "", func(): set_quality(1 - quality)))
+	_button(row, "PHYSICS", _toggle_physics_panel)
 
-	return root
+	var tabs := _button_row(page)
+	_button(tabs, "KEYBOARD", _show_controls.bind("Keyboard")).name = "KeyboardTab"
+	_button(tabs, "TOUCH", _show_controls.bind("Touch")).name = "TouchTab"
+	_button(tabs, "CONTROLLER", _show_controls.bind("Pad")).name = "PadTab"
+	for tab: Button in tabs.get_children():
+		tab.toggle_mode = true
+		tab.custom_minimum_size.x = 150.0
+	var back_tab := _button(tabs, "BACK", close_settings)
+	back_tab.name = "BackTab"
+	back_tab.custom_minimum_size.x = 150.0
+
+	# Same height for both, so nothing jumps when switching.
+	var both := CenterContainer.new()
+	both.custom_minimum_size = Vector2(800.0, 450.0)
+	page.add_child(both)
+	var grid := GridContainer.new()
+	grid.name = "KeyboardControls"
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 70)
+	grid.add_theme_constant_override("v_separation", 7)
+	both.add_child(grid)
+	for line: Array in CONTROLS:
+		for column in 2:
+			var cell := _label(line[column], 15, Color(0.94, 0.95, 0.95) if column == 1 else Color(0.70, 0.76, 0.80))
+			cell.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+			grid.add_child(cell)
+	var diagram := FpvPadDiagram.new()
+	diagram.name = "PadControls"
+	both.add_child(diagram)
+	_diagrams.append(diagram)
+	var phone := FpvTouchDiagram.new()
+	phone.name = "TouchControls"
+	both.add_child(phone)
+	_diagrams.append(phone)
+	_button(page, "BACK", close_settings).name = "BackButton"
+	return page
+
+
+func _open_menu() -> Control:
+	return start_overlay if start_overlay.visible else pause_overlay
+
+
+## which: "Keyboard", "Touch" or "Pad"
+func _show_controls(which: String) -> void:
+	var menu := _open_menu()
+	for kind: String in ["Keyboard", "Touch", "Pad"]:
+		menu.find_child(kind + "Controls", true, false).visible = kind == which
+		menu.find_child(kind + "Tab", true, false).set_pressed_no_signal(kind == which)
+
+
+func is_settings_open() -> bool:
+	return is_menu_open() and _open_menu().get_node("SettingsPage").visible
+
+
+func open_settings() -> void:
+	_show_settings(_open_menu(), true)
+	_show_controls("Pad" if drone.control.pad_used else ("Touch" if touch_mode else "Keyboard"))
+	_focus_back()
+
+
+func _focus_back() -> void:
+	_open_menu().find_child("BackTab" if touch_mode else "BackButton", true, false).grab_focus()
+
+
+func close_settings() -> void:
+	close_physics_panel()
+	_show_settings(_open_menu(), false)
+	_open_menu().find_child("SettingsButton", true, false).grab_focus()
+
+
+func _show_settings(menu: Control, on: bool) -> void:
+	menu.get_node("SettingsPage").visible = on
+	menu.get_node("MenuPage").visible = not on
+
+
+func set_flight_mode(mode_name: String) -> void:
+	for button in _flight_buttons:
+		button.text = "FLIGHT MODE: " + mode_name
 
 
 func _toggle_physics_panel() -> void:
@@ -304,24 +440,47 @@ func _toggle_physics_panel() -> void:
 		_sliders["gravity_scale"].grab_focus()
 
 
+func is_physics_open() -> bool:
+	return _physics_panel.visible
+
+
 func close_physics_panel() -> void:
 	if not _physics_panel.visible:
 		return
 	_physics_panel.visible = false
-	_settings.save(SETTINGS_PATH)
-	(_start_button if start_overlay.visible else _pause_button).grab_focus()
+	_focus_back()
 
 
 ## Goes through the slider so the panel stays in step and the value is kept.
 func set_camera_tilt(degrees: float) -> void:
 	_sliders["camera_tilt_deg"].value = degrees
+	_settings.set_value("physics", "camera_tilt_deg", _sliders["camera_tilt_deg"].value)
 	_settings.save(SETTINGS_PATH)
+	_update_save_button()
 
 
-## Sliders for everything in FpvDrone.TUNING. Changes apply at once and are saved.
+## Keeps the current physics for the next time the game starts.
+func _save_physics() -> void:
+	for key: String in _sliders:
+		_settings.set_value("physics", key, _sliders[key].value)
+	_settings.save(SETTINGS_PATH)
+	_update_save_button()
+
+
+func _update_save_button() -> void:
+	var changed := false
+	for key: String in _sliders:
+		var kept: float = _settings.get_value("physics", key, _physics_defaults[key])
+		changed = changed or not is_equal_approx(kept, _sliders[key].value)
+	_save_button.text = "SAVE" if changed else "SAVED"
+
+
+## Sliders for everything in FpvDrone.TUNING. Changes apply at once, SAVE keeps them.
 func _build_physics_panel() -> void:
 	var file := _settings
-	file.load(SETTINGS_PATH)
+	if file.load(SETTINGS_PATH) != OK:
+		# Settings from when the game was called FPV Web.
+		file.load(OS.get_user_data_dir().get_base_dir().path_join("FPV Web/settings.cfg"))
 	_physics_panel = PanelContainer.new()
 	_physics_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
 	_physics_panel.offset_left = -330
@@ -335,13 +494,30 @@ func _build_physics_panel() -> void:
 	var list := VBoxContainer.new()
 	list.add_theme_constant_override("separation", 4)
 	_physics_panel.add_child(list)
-	list.add_child(_label("PHYSICS", 18, Color(0.16, 0.92, 0.85)))
+	var head := HBoxContainer.new()
+	list.add_child(head)
+	var title := _label("PHYSICS", 18, Color(0.16, 0.92, 0.85))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	var reset := Button.new()
+	reset.name = "DefaultsButton"
+	reset.text = "Defaults"
+	reset.flat = true
+	reset.add_theme_font_size_override("font_size", 13)
+	reset.add_theme_color_override("font_color", Color(0.70, 0.76, 0.80))
+	reset.pressed.connect(func():
+		for key: String in _sliders:
+			_sliders[key].value = _physics_defaults[key]
+	)
+	head.add_child(reset)
+	_save_button = Button.new()
+	_save_button.custom_minimum_size.y = 36
+	_save_button.pressed.connect(_save_physics)
 
-	var sliders: Array[HSlider] = []
-	var defaults: Array[float] = []
 	for item: Array in FpvDrone.TUNING:
 		var key: String = item[0]
-		defaults.append(drone.get(key))
+		_physics_defaults[key] = drone.get(key)
 		var line := HBoxContainer.new()
 		list.add_child(line)
 		var caption := _label(item[1], 13, Color(0.78, 0.86, 0.92))
@@ -358,21 +534,13 @@ func _build_physics_panel() -> void:
 		slider.value_changed.connect(func(value: float):
 			drone.set(key, value)
 			number.text = str(snappedf(value, 0.001))
-			file.set_value("physics", key, value)
+			_update_save_button()
 		)
-		slider.drag_ended.connect(func(_changed: bool): file.save(SETTINGS_PATH))
-		slider.value = file.get_value("physics", key, defaults[-1])
+		slider.value = file.get_value("physics", key, _physics_defaults[key])
 		number.text = str(snappedf(slider.value, 0.001))
-		sliders.append(slider)
 		_sliders[key] = slider
-	var reset := Button.new()
-	reset.text = "Back to defaults"
-	reset.pressed.connect(func():
-		for i in sliders.size():
-			sliders[i].value = defaults[i]
-		file.save(SETTINGS_PATH)
-	)
-	list.add_child(reset)
+	_update_save_button()
+	list.add_child(_save_button)
 	_physics_panel.visible = false
 	add_child(_physics_panel)
 

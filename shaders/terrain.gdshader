@@ -10,6 +10,10 @@ uniform sampler2D dirt_n : repeat_enable, filter_linear_mipmap;
 uniform sampler2D noise_tex : repeat_enable, filter_linear_mipmap;
 uniform float water_level = -0.07;
 uniform float brightness = 1.0;
+uniform bool vol_on = false;
+uniform sampler3D light_vol : hint_default_white, repeat_disable, filter_linear;
+uniform vec3 vol_origin;
+uniform vec3 vol_size = vec3(1.0);
 
 varying vec3 world_pos;
 
@@ -46,6 +50,15 @@ void fragment() {
 	float wet = smoothstep(0.16, -0.02, world_pos.y - water_level + (cloud - 0.5) * 0.08);
 	col *= mix(1.0, 0.45, wet);
 	ALBEDO = col * brightness * mix(0.4, 1.0, COLOR.a);
+	if (vol_on) {
+		vec3 at = (world_pos + vec3(0.0, 0.9, 0.0) - vol_origin).xzy / vol_size.xzy;
+		vec2 l = texture(light_vol, at).rg;
+		float inside = step(0.0, min(at.x, at.y)) * step(max(at.x, at.y), 1.0);
+		col *= mix(vec3(1.0), vec3(1.02, 0.94, 0.86), 1.0 - concrete);
+		ALBEDO = col * brightness;
+		AO = mix(1.0, 0.10 + 0.90 * pow(l.r, 0.72), inside);
+		EMISSION = col * vec3(1.0, 0.93, 0.82) * (l.g * 0.85 + 0.022) * inside;
+	}
 	ROUGHNESS = mix(0.95, 0.35, wet);
 	SPECULAR = mix(0.2, 0.5, wet);
 	nm = normalize(vec3(nm.xy * mix(1.0, 0.3, wet), max(nm.z, 0.3)));

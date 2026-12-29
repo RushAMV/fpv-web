@@ -195,4 +195,65 @@ c = mix(c, (0.47, 0.43, 0.34), step(fbm(2.0, lo=2), 0.55, 0.9) * 0.45)  # dust
 bare = step(chip, 0.80, 0.83)
 c = mix(c, (0.30, 0.20, 0.14), bare * 0.8)
 save("camo", c, fine * 0.10 - bare * 0.3 + mid * 0.08, 0.8, 512)
+# --- Ruined housing blocks: painted plaster, gouged stucco bands, bare wood, rubble. ---
+def drip(k=0.05, lo=0.55, hi=0.85):
+    return step(fbm(1.7, ax=1.0, ay=k), lo, hi)
+
+
+# Pale painted plaster: stains, hairline cracks, scabs where paint and skin have fallen.
+big, mid, fine, grit = fbm(2.8), fbm(1.7, lo=5), fbm(0.8, lo=40), fbm(0.35, lo=120)
+c = mix(solid((0.60, 0.60, 0.575)), (0.70, 0.695, 0.665), big)
+c = mix(c, (0.50, 0.50, 0.48), step(mid, 0.55, 0.85) * 0.45)
+field = fbm(2.3, lo=3) + (fine - 0.5) * 0.10
+scab, skin = step(field, 0.655, 0.665), step(field, 0.64, 0.668)
+c = mix(c, (0.80, 0.79, 0.76), (skin - scab).clip(0, 1) * 0.6)  # bright torn edge
+c = mix(c, np.array((0.43, 0.41, 0.375)), scab)
+c = mix(c, (0.30, 0.285, 0.25), drip() * 0.38)
+c = mix(c, (0.36, 0.37, 0.30), step(fbm(2.2, lo=2), 0.62, 0.9) * 0.4)
+cr = cracks(0.006)
+c = mix(c, (0.30, 0.29, 0.27), cr * 0.45)
+c *= (0.90 + 0.20 * fine)[..., None] * (0.93 + 0.14 * grit)[..., None]
+save("plaster", c, mid * 0.18 + fine * 0.12 + grit * 0.05 - scab * 0.35 * (0.8 + 0.6 * fine) - cr * 0.25, 0.55)
+
+# Stucco thrown on by hand and gouged by weather: deep horizontal scoops.
+sc = fbm(1.5, lo=9, ax=0.7, ay=1.6)
+ridge = 1 - np.abs(fbm(2.1, lo=4, ax=0.8, ay=1.7) - 0.5) * 7
+gouge = np.clip(ridge, 0, 1) ** 1.5
+c = mix(solid((0.545, 0.54, 0.515)), (0.67, 0.665, 0.64), sc)
+c = mix(c, (0.27, 0.262, 0.24), gouge * step(sc, 0.30, 0.6) * 0.42)
+c = mix(c, (0.33, 0.32, 0.285), drip(0.08) * 0.42)
+c *= (0.84 + 0.32 * fine)[..., None]
+save("stucco", c, sc * 0.45 - gouge * 0.5 + fine * 0.08, 0.6)
+
+# Board-marked structural concrete, calmer than the first one so it reads right far away.
+yy = np.mgrid[0:N, 0:N][0] / N
+board = np.floor(yy * 10)
+tone = rng.random(10)[board.astype(int) % 10]
+seam = 1 - step(np.abs(yy * 10 - board - 0.5) * 2, 0.0, 1.0)
+seam = step(np.abs((yy * 10) % 1 - 0.5), 0.475, 0.497)
+c = mix(solid((0.47, 0.455, 0.425)), (0.60, 0.585, 0.55), 0.55 * big + 0.45 * mid)
+c *= (0.93 + 0.12 * tone)[..., None]
+c = mix(c, (0.27, 0.26, 0.235), seam * 0.38)
+spall = step(fbm(2.1, lo=4) + (fine - 0.5) * 0.12, 0.69, 0.70)
+c = mix(c, (0.38, 0.345, 0.30), spall * 0.8)
+c = mix(c, (0.22, 0.21, 0.185), drip(0.06) * 0.42)
+c = mix(c, (0.42, 0.27, 0.16), drip(0.04, 0.70, 0.95) * 0.35)  # rust from the bars inside
+holes = step(fbm(0.2, lo=90), 0.80, 0.86)
+c = mix(c, (0.18, 0.17, 0.155), holes * 0.6)
+c *= (0.88 + 0.24 * fine)[..., None]
+save("cast", c, fine * 0.18 + mid * 0.12 - seam * 0.2 - spall * 0.35 - holes * 0.3, 0.5)
+
+# Grey weathered timber, grain along the vertical, boards 1/6 of the tile wide.
+xx = np.mgrid[0:N, 0:N][1] / N
+plank = np.floor(xx * 6).astype(int) % 6
+off = rng.integers(0, N, 6)[plank]
+grain = fbm(1.1, lo=12, ax=1.0, ay=0.035)
+rows = np.mgrid[0:N, 0:N][0]
+grain = grain[(rows + off) % N, np.mgrid[0:N, 0:N][1]]
+c = mix(solid((0.36, 0.315, 0.26)), (0.58, 0.535, 0.465), grain)
+c *= (0.82 + 0.36 * rng.random(6)[plank])[..., None]
+gap = step(np.abs((xx * 6) % 1 - 0.5), 0.47, 0.49)
+c = mix(c, (0.10, 0.085, 0.07), gap * 0.9)
+c = mix(c, (0.62, 0.60, 0.55), step(fbm(1.8, lo=6, ax=1, ay=0.3), 0.62, 0.70) * 0.55)  # last flakes of paint
+save("wood", c, grain * 0.6 - gap * 0.8, 0.6, 512)
 print(sum(p.stat().st_size for p in OUT.iterdir() if p.suffix in (".png", ".jpg")) // 1024, "KB")
